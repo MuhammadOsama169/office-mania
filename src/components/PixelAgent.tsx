@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, useCallback } from 'react';
 import type { Direction, AnimState, SpriteProps, RoamingAgentProps } from '../types';
 import { FRAME_W, FRAME_H, getFrameCol, getFrameDuration, drawFrame } from '../lib/spriteRenderer';
 import { randomTarget, directionToward, randomIdleState, stepToward, applyKeyboard } from '../lib/movement';
+import { sfx, SFX } from '../lib/audio';
 
 // ─── Sprite renderer ────────────────────────────────────────────────
 // Draws a single animated pixel character on a canvas.
@@ -137,6 +138,15 @@ export function RoamingAgent({
   // Mirror latest direction into the out-ref so MultiplayerSync can broadcast it.
   useEffect(() => { if (directionRefOut) directionRefOut.current = direction; }, [direction, directionRefOut]);
 
+  // Footsteps — only audible for the controlled player, and only while they're
+  // actually walking (not dead, not idle). Loops on walk.mp3; stopped on teardown.
+  useEffect(() => {
+    if (!isControlled || dead) return;
+    if (animState === 'walk') sfx.startLoop(SFX.walk, 0.35);
+    else sfx.stopLoop(SFX.walk);
+    return () => sfx.stopLoop(SFX.walk);
+  }, [isControlled, animState, dead]);
+
   // AI: pick a new random waypoint and start walking
   const pickNewTarget = useCallback(() => {
     targetRef.current = randomTarget({ minX, maxX, minY, maxY });
@@ -158,7 +168,11 @@ export function RoamingAgent({
 
     function onKeyDown(e: KeyboardEvent) {
       if (keys!.includes(e.key)) { e.preventDefault(); keysDown.current.add(e.key); }
-      if (e.key === ' ' && onAttack) { e.preventDefault(); onAttack(posRef.current); }
+      if (e.key === ' ' && onAttack) {
+        e.preventDefault();
+        sfx.play(SFX.swing, 0.6);
+        onAttack(posRef.current);
+      }
     }
     function onKeyUp(e: KeyboardEvent) { keysDown.current.delete(e.key); }
 

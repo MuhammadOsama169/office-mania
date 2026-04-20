@@ -7,6 +7,7 @@ import { MultiplayerSync } from './MultiplayerSync';
 import { avatars } from '../data/avatars';
 import { pickRandomItem } from '../data/items';
 import { isNearby, findNearest } from '../lib/proximity';
+import { sfx, SFX } from '../lib/audio';
 import {
   WORLD_W, WORLD_H, WALLS, DOORWAYS, ROOMS, CORRIDOR,
   WALKABLE_ROOMS, WALKABLE_OPENINGS,
@@ -151,6 +152,23 @@ export function OfficeScene({ starredNames, controlledName, onIdleDisconnect }: 
   const [playerChatMessage, setPlayerChatMessage] = useState<string | null>(null);
   // Keep the ref synced with state so the broadcast loop picks up chat updates.
   useEffect(() => { chatMessageRef.current = playerChatMessage; }, [playerChatMessage]);
+
+  // Ding when a remote player starts saying something new (including when
+  // their bubble text changes). First mount seeds the prev map silently so
+  // we don't spam sounds for chats already on-screen when we log in.
+  const prevRemoteChatsRef = useRef<Record<string, string | null> | null>(null);
+  useEffect(() => {
+    const prev = prevRemoteChatsRef.current;
+    if (prev !== null) {
+      for (const [name, msg] of Object.entries(remoteChats)) {
+        if (msg && msg !== prev[name]) {
+          sfx.play(SFX.chat, 0.4);
+          break; // one ding per tick even if multiple people talked at once
+        }
+      }
+    }
+    prevRemoteChatsRef.current = remoteChats;
+  }, [remoteChats]);
 
   useEffect(() => {
     const onResize = () => setDims({ w: window.innerWidth, h: window.innerHeight });
@@ -537,7 +555,7 @@ export function OfficeScene({ starredNames, controlledName, onIdleDisconnect }: 
       {controlledName && (
         <ChatBar
           hasActiveBubble={!!playerChatMessage}
-          onSay={(text) => setPlayerChatMessage(text)}
+          onSay={(text) => { sfx.play(SFX.chat, 0.5); setPlayerChatMessage(text); }}
           onClear={() => setPlayerChatMessage(null)}
         />
       )}
