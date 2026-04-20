@@ -120,9 +120,17 @@ export interface RoamingAgentProps {
   directionRefOut?: React.MutableRefObject<Direction>;
 }
 
-/** A position + facing streamed from another browser via Convex. */
+/** A position + facing + chat bubble streamed from another browser via Convex. */
 export interface RemotePose {
   x: number;
   y: number;
   direction: Direction;
+  chatMessage?: string | null;
+}
+
+/** A death record from Convex: victim name, where they fell, when they respawn. */
+export interface DeathRecord {
+  x: number;
+  y: number;
+  respawnAt: number;
 }

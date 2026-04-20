@@ -119,6 +119,21 @@ export function RoamingAgent({
   const [direction, setDirection] = useState<Direction>('down');
   const [animState, setAnimState] = useState<AnimState>('walk');
 
+  // Track last-applied values so the rAF loop can dedupe setState calls when
+  // nothing changed (remote mode would otherwise re-render every frame).
+  const lastDirectionRef = useRef<Direction>('down');
+  const lastAnimStateRef = useRef<AnimState>('walk');
+  const setDirectionDedup = useCallback((d: Direction) => {
+    if (lastDirectionRef.current === d) return;
+    lastDirectionRef.current = d;
+    setDirection(d);
+  }, []);
+  const setAnimStateDedup = useCallback((s: AnimState) => {
+    if (lastAnimStateRef.current === s) return;
+    lastAnimStateRef.current = s;
+    setAnimState(s);
+  }, []);
+
   // Mirror latest direction into the out-ref so MultiplayerSync can broadcast it.
   useEffect(() => { if (directionRefOut) directionRefOut.current = direction; }, [direction, directionRefOut]);
 
@@ -173,21 +188,28 @@ export function RoamingAgent({
 
       if (remote) {
         // Remote mode — another browser's Convex upsert is authoritative. Lerp
-        // toward their reported position to hide the 150ms broadcast cadence.
-        const prevX = pos.x, prevY = pos.y;
-        pos.x += (remote.x - pos.x) * 0.3;
-        pos.y += (remote.y - pos.y) * 0.3;
-        const moved = Math.hypot(pos.x - prevX, pos.y - prevY) > 0.15;
-        setDirection(remote.direction);
-        setAnimState(moved ? 'walk' : 'idle');
+        // toward the reported position; snap when close so the tail of the
+        // interpolation doesn't drag visibly after the sender stops.
+        const dx = remote.x - pos.x;
+        const dy = remote.y - pos.y;
+        const dist = Math.hypot(dx, dy);
+        if (dist < 0.5) {
+          pos.x = remote.x;
+          pos.y = remote.y;
+        } else {
+          pos.x += dx * 0.35;
+          pos.y += dy * 0.35;
+        }
+        setDirectionDedup(remote.direction);
+        setAnimStateDedup(dist > 0.4 ? 'walk' : 'idle');
       } else if (isControlledRef.current && keysRef.current && moveBoundsRef.current) {
         // Keyboard mode — walkable region is rooms + doorways minus wall blockers.
         const result = applyKeyboard(pos, keysDown.current, keysRef.current, moveBoundsRef.current);
         if (result.moving) {
-          setDirection(result.direction);
-          setAnimState('walk');
+          setDirectionDedup(result.direction);
+          setAnimStateDedup('walk');
         } else {
-          setAnimState('idle');
+          setAnimStateDedup('idle');
         }
       } else {
         // AI roaming mode

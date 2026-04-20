@@ -12,7 +12,7 @@ import {
   WALKABLE_ROOMS, WALKABLE_OPENINGS,
   buildFurniture, getRoom,
 } from '../data/mapLayout';
-import type { ChestState, Direction, Item, MoveBounds, FurnitureItem, RemotePose, RoomId } from '../types';
+import type { ChestState, DeathRecord, Direction, Item, MoveBounds, FurnitureItem, RemotePose, RoomId } from '../types';
 
 const MULTIPLAYER_ENABLED = !!import.meta.env.VITE_CONVEX_URL;
 
@@ -119,14 +119,6 @@ const IDLE_TIMEOUT_MS = 2 * 60 * 1000;
 const IDLE_POLL_MS = 2000;
 
 export function OfficeScene({ starredNames, controlledName, onIdleDisconnect }: Props) {
-  const [dims, setDims] = useState({ w: window.innerWidth, h: window.innerHeight });
-  const [chests, setChests] = useState<ChestState[]>([]);
-  const [inventory, setInventory] = useState<Item | null>(null);
-  const [deadAgents, setDeadAgents] = useState<Map<string, { x: number; y: number; respawnAt: number }>>(new Map());
-  const [emptyChestMsg, setEmptyChestMsg] = useState<{ x: number; y: number; key: number } | null>(null);
-  const emptyMsgKey = useRef(0);
-  const [playerChatMessage, setPlayerChatMessage] = useState<string | null>(null);
-
   // Position refs for all agents (for proximity checks + camera follow)
   const agentPosRefs = useRef<Record<string, React.MutableRefObject<{ x: number; y: number }>>>(
     Object.fromEntries(avatars.map((a) => [a.name, { current: { x: 0, y: 0 } }]))
@@ -140,6 +132,25 @@ export function OfficeScene({ starredNames, controlledName, onIdleDisconnect }: 
   // Latest direction of the controlled agent, bubbled up via RoamingAgent's
   // `directionRefOut`. MultiplayerSync reads this when it broadcasts pose.
   const controlledDirectionRef = useRef<Direction>('down');
+
+  // Latest chat message to broadcast — mirrors playerChatMessage state so the
+  // sync interval can read it without being coupled to React render cycles.
+  const chatMessageRef = useRef<string | null>(null);
+
+  // Filled in by MultiplayerSync — call this when the local attack lands to
+  // propagate the kill to every other browser.
+  const killActionRef = useRef<((victim: string, x: number, y: number) => void) | null>(null);
+
+  const [dims, setDims] = useState({ w: window.innerWidth, h: window.innerHeight });
+  const [chests, setChests] = useState<ChestState[]>([]);
+  const [inventory, setInventory] = useState<Item | null>(null);
+  const [deadAgents, setDeadAgents] = useState<Map<string, DeathRecord>>(new Map());
+  const [remoteChats, setRemoteChats] = useState<Record<string, string | null>>({});
+  const [emptyChestMsg, setEmptyChestMsg] = useState<{ x: number; y: number; key: number } | null>(null);
+  const emptyMsgKey = useRef(0);
+  const [playerChatMessage, setPlayerChatMessage] = useState<string | null>(null);
+  // Keep the ref synced with state so the broadcast loop picks up chat updates.
+  useEffect(() => { chatMessageRef.current = playerChatMessage; }, [playerChatMessage]);
 
   useEffect(() => {
     const onResize = () => setDims({ w: window.innerWidth, h: window.innerHeight });
@@ -273,16 +284,23 @@ export function OfficeScene({ starredNames, controlledName, onIdleDisconnect }: 
     if (nearest >= 0) {
       const victim = targets[nearest].name;
       const victimPos = { ...positions[nearest] };
-      const respawnAt = Date.now() + 60_000;
-      setDeadAgents((prev) => new Map([...prev, [victim, { x: victimPos.x, y: victimPos.y, respawnAt }]]));
       setInventory(null);
-      setTimeout(() => {
-        setDeadAgents((prev) => {
-          const next = new Map(prev);
-          next.delete(victim);
-          return next;
-        });
-      }, 60_000);
+
+      if (MULTIPLAYER_ENABLED && killActionRef.current) {
+        // Publish the kill; the deaths subscription feeds every browser
+        // (including this one) so deadAgents flips globally.
+        killActionRef.current(victim, victimPos.x, victimPos.y);
+      } else {
+        const respawnAt = Date.now() + 60_000;
+        setDeadAgents((prev) => new Map([...prev, [victim, { x: victimPos.x, y: victimPos.y, respawnAt }]]));
+        setTimeout(() => {
+          setDeadAgents((prev) => {
+            const next = new Map(prev);
+            next.delete(victim);
+            return next;
+          });
+        }, 60_000);
+      }
     }
   }, [inventory, controlledName, deadAgents]);
 
@@ -451,7 +469,7 @@ export function OfficeScene({ starredNames, controlledName, onIdleDisconnect }: 
               dead={deadAgents.has(a.avatar.name)}
               onAttack={isControlled ? handleAttack : undefined}
               posRef={agentPosRefs.current[a.avatar.name]}
-              chatMessage={isControlled ? playerChatMessage : undefined}
+              chatMessage={isControlled ? playerChatMessage : (remoteChats[a.avatar.name] ?? undefined)}
               startX={a.startX}
               startY={a.startY}
               minX={a.roamMinX}
@@ -548,7 +566,11 @@ export function OfficeScene({ starredNames, controlledName, onIdleDisconnect }: 
           controlledName={controlledName}
           posRefs={agentPosRefs.current}
           directionRefOut={controlledDirectionRef}
+          chatMessageRef={chatMessageRef}
           remotePoseRef={remotePoseRef}
+          onRemoteChatsChange={setRemoteChats}
+          onDeathsChange={setDeadAgents}
+          killActionRef={killActionRef}
         />
       )}
     </div>
