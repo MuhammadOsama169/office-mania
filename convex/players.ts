@@ -1,4 +1,5 @@
 import { query, mutation } from "./_generated/server";
+import { api } from "./_generated/api";
 import { v } from "convex/values";
 
 export const list = query({
@@ -74,6 +75,26 @@ export const kill = mutation({
       await ctx.db.patch(existing._id, payload);
     } else {
       await ctx.db.insert("deaths", payload);
+    }
+    // Schedule an auto-revive on the server side. The time-based filter in
+    // `listDeaths` doesn't cause the query to re-fire on its own — the DB has
+    // to change, so we delete the row when the timer expires.
+    await ctx.scheduler.runAfter(60_000, api.players.revive, { victim: args.victim });
+  },
+});
+
+export const revive = mutation({
+  args: { victim: v.string() },
+  handler: async (ctx, args) => {
+    const existing = await ctx.db
+      .query("deaths")
+      .withIndex("by_name", (q) => q.eq("name", args.victim))
+      .unique();
+    // Guard against re-kill races: if the victim died again while a prior
+    // scheduled revive was pending, their row has a fresh respawnAt in the
+    // future. Only delete if the timer genuinely expired.
+    if (existing && existing.respawnAt <= Date.now()) {
+      await ctx.db.delete(existing._id);
     }
   },
 });
