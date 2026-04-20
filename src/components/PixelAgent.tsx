@@ -94,6 +94,7 @@ export function RoamingAgent({
   startX, startY, minX, maxX, minY, maxY, moveBounds,
   scale = 3, enterFromX, enterFromY, enterDelay, keys,
   onAttack, posRef: externalPosRef, chatMessage,
+  remotePoseRef, directionRefOut,
 }: RoamingAgentProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const internalPosRef = useRef({ x: enterFromX, y: enterFromY });
@@ -117,6 +118,9 @@ export function RoamingAgent({
 
   const [direction, setDirection] = useState<Direction>('down');
   const [animState, setAnimState] = useState<AnimState>('walk');
+
+  // Mirror latest direction into the out-ref so MultiplayerSync can broadcast it.
+  useEffect(() => { if (directionRefOut) directionRefOut.current = direction; }, [direction, directionRefOut]);
 
   // AI: pick a new random waypoint and start walking
   const pickNewTarget = useCallback(() => {
@@ -165,8 +169,18 @@ export function RoamingAgent({
       }
 
       const pos = posRef.current;
+      const remote = remotePoseRef?.current?.[name];
 
-      if (isControlledRef.current && keysRef.current && moveBoundsRef.current) {
+      if (remote) {
+        // Remote mode — another browser's Convex upsert is authoritative. Lerp
+        // toward their reported position to hide the 150ms broadcast cadence.
+        const prevX = pos.x, prevY = pos.y;
+        pos.x += (remote.x - pos.x) * 0.3;
+        pos.y += (remote.y - pos.y) * 0.3;
+        const moved = Math.hypot(pos.x - prevX, pos.y - prevY) > 0.15;
+        setDirection(remote.direction);
+        setAnimState(moved ? 'walk' : 'idle');
+      } else if (isControlledRef.current && keysRef.current && moveBoundsRef.current) {
         // Keyboard mode — walkable region is rooms + doorways minus wall blockers.
         const result = applyKeyboard(pos, keysDown.current, keysRef.current, moveBoundsRef.current);
         if (result.moving) {

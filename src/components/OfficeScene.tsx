@@ -3,6 +3,7 @@ import { RoamingAgent } from './PixelAgent';
 import { Chest } from './Chest';
 import { WorldLayer } from './WorldLayer';
 import { ChatBar } from './ChatBar';
+import { MultiplayerSync } from './MultiplayerSync';
 import { avatars } from '../data/avatars';
 import { pickRandomItem } from '../data/items';
 import { isNearby, findNearest } from '../lib/proximity';
@@ -11,7 +12,9 @@ import {
   WALKABLE_ROOMS, WALKABLE_OPENINGS,
   buildFurniture, getRoom,
 } from '../data/mapLayout';
-import type { ChestState, Item, MoveBounds, FurnitureItem, RoomId } from '../types';
+import type { ChestState, Direction, Item, MoveBounds, FurnitureItem, RemotePose, RoomId } from '../types';
+
+const MULTIPLAYER_ENABLED = !!import.meta.env.VITE_CONVEX_URL;
 
 function FurnitureSprite({ item }: { item: FurnitureItem }) {
   return (
@@ -128,6 +131,15 @@ export function OfficeScene({ starredNames, controlledName, onIdleDisconnect }: 
   const agentPosRefs = useRef<Record<string, React.MutableRefObject<{ x: number; y: number }>>>(
     Object.fromEntries(avatars.map((a) => [a.name, { current: { x: 0, y: 0 } }]))
   );
+
+  // Shared bucket of remote player poses keyed by name. MultiplayerSync
+  // writes into this on every Convex query update; each RoamingAgent reads
+  // its own entry (if present) to snap to a remote-authoritative position.
+  const remotePoseRef = useRef<Record<string, RemotePose>>({});
+
+  // Latest direction of the controlled agent, bubbled up via RoamingAgent's
+  // `directionRefOut`. MultiplayerSync reads this when it broadcasts pose.
+  const controlledDirectionRef = useRef<Direction>('down');
 
   useEffect(() => {
     const onResize = () => setDims({ w: window.innerWidth, h: window.innerHeight });
@@ -300,13 +312,36 @@ export function OfficeScene({ starredNames, controlledName, onIdleDisconnect }: 
 
   const playerPosRef = controlledName ? agentPosRefs.current[controlledName] : null;
 
+  // Game scale — zoom the pixel world up on large monitors so sprites and
+  // rooms aren't tiny. The design resolution is 1280×800; we scale up so
+  // whichever dimension fills the viewport, clamped to [1, 2.5] so ultra-
+  // wide setups don't end up showing less than one full room.
+  const gameScale = Math.max(
+    1,
+    Math.min(2.5, Math.min(dims.w / 1280, dims.h / 800)),
+  );
+  const effectiveW = dims.w / gameScale;
+  const effectiveH = dims.h / gameScale;
+
   return (
     <div className="absolute inset-0 overflow-hidden" style={{ background: '#070707' }}>
+      <div
+        style={{
+          position: 'absolute',
+          top: 0,
+          left: 0,
+          width: effectiveW,
+          height: effectiveH,
+          transform: `scale(${gameScale})`,
+          transformOrigin: 'top left',
+          imageRendering: 'pixelated',
+        }}
+      >
       <WorldLayer
         worldW={WORLD_W}
         worldH={WORLD_H}
-        viewportW={dims.w}
-        viewportH={dims.h}
+        viewportW={effectiveW}
+        viewportH={effectiveH}
         targetPosRef={playerPosRef}
       >
         {/* Room floors */}
@@ -427,6 +462,8 @@ export function OfficeScene({ starredNames, controlledName, onIdleDisconnect }: 
               enterFromY={a.enterFromY}
               enterDelay={a.enterDelay}
               scale={3}
+              remotePoseRef={MULTIPLAYER_ENABLED ? remotePoseRef : undefined}
+              directionRefOut={isControlled ? controlledDirectionRef : undefined}
             />
           );
         })}
@@ -455,6 +492,7 @@ export function OfficeScene({ starredNames, controlledName, onIdleDisconnect }: 
           </div>
         )}
       </WorldLayer>
+      </div>
 
       {/* Screen-fixed HUD (stays put while world scrolls) */}
       {controlledName && inventory && (
@@ -504,6 +542,15 @@ export function OfficeScene({ starredNames, controlledName, onIdleDisconnect }: 
       >
         WASD move · E open · SPACE attack · ENTER chat
       </div>
+
+      {MULTIPLAYER_ENABLED && (
+        <MultiplayerSync
+          controlledName={controlledName}
+          posRefs={agentPosRefs.current}
+          directionRefOut={controlledDirectionRef}
+          remotePoseRef={remotePoseRef}
+        />
+      )}
     </div>
   );
 }

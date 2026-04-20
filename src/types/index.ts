@@ -110,4 +110,19 @@ export interface RoamingAgentProps {
   posRef?: React.MutableRefObject<{ x: number; y: number }>;
   /** Persistent speech bubble text. Null/undefined hides the bubble. */
   chatMessage?: string | null;
+  /**
+   * Shared ref bucket of remote player poses keyed by name. When the agent's
+   * own name is present, AI roaming and keyboard control are skipped and the
+   * avatar lerps toward the remote-authoritative position instead.
+   */
+  remotePoseRef?: React.MutableRefObject<Record<string, RemotePose>>;
+  /** Out-ref updated whenever this agent's direction changes (for broadcasting). */
+  directionRefOut?: React.MutableRefObject<Direction>;
+}
+
+/** A position + facing streamed from another browser via Convex. */
+export interface RemotePose {
+  x: number;
+  y: number;
+  direction: Direction;
 }
