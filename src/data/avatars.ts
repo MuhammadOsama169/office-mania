@@ -16,4 +16,6 @@ export const avatars: Avatar[] = [
   { name: 'Hassan',   charIndex: 0, cssFilter: 'hue-rotate(160deg) saturate(1.15)', homeRoomId: 'kitchen' },
   { name: 'Majed',    charIndex: 4, cssFilter: 'hue-rotate(30deg) saturate(1.1)',  homeRoomId: 'office_c' },
   { name: 'Alfadl',   charIndex: 4, cssFilter: 'hue-rotate(180deg) saturate(1.1)', homeRoomId: 'office_d' },
+  { name: 'Sawsan',   charIndex: 1, homeRoomId: 'conference' },
+  { name: 'Ghalia',   charIndex: 1, homeRoomId: 'kitchen' },
 ];
