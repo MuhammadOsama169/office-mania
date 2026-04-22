@@ -1,22 +1,24 @@
 import type { AvatarCredential } from '../types';
 
 /**
- * Parses VITE_AVATAR_CREDS (a JSON array of { name, phone, code }) from env.
- * These values are still exposed in the client bundle — this just keeps
- * them out of version control. Real auth moves to Convex later.
+ * No this file doesnt contain credentials
+ *
+ * It reads a JSON array of `{ name, phone, code }` from `VITE_AVATAR_CREDS`
+ * at build / runtime and exposes a simple phone+code → avatar-name match.
+ *
  */
 function parseCreds(): AvatarCredential[] {
   const raw = import.meta.env.VITE_AVATAR_CREDS;
   if (!raw) {
-    console.warn('[credentials] VITE_AVATAR_CREDS is not set — no one can log in.');
+    // Not an error — the guest picker works without any credentials at all.
     return [];
   }
   try {
     const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) throw new Error('expected array');
+    if (!Array.isArray(parsed)) throw new Error('expected JSON array');
     return parsed as AvatarCredential[];
   } catch (err) {
-    console.error('[credentials] Failed to parse VITE_AVATAR_CREDS:', err);
+    console.warn('[credentials] VITE_AVATAR_CREDS could not be parsed; credential login will be disabled.', err);
     return [];
   }
 }

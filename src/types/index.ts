@@ -90,6 +90,10 @@ export interface RoamingAgentProps {
   starred?: boolean;
   equippedItem?: Item | null;
   dead?: boolean;
+  /** When set, shows a small countdown above the ghost sprite until revive. */
+  respawnAt?: number;
+  /** When set, renders the matching weapon icon next to the sprite's hand. */
+  equippedItemId?: string | null;
   startX: number;
   startY: number;
   /** AI roaming rect (single room). */
@@ -120,12 +124,21 @@ export interface RoamingAgentProps {
   directionRefOut?: React.MutableRefObject<Direction>;
 }
 
-/** A position + facing + chat bubble streamed from another browser via Convex. */
+/** A position + facing + chat bubble streamed from another browser via Convex.
+ *  `vx`/`vy` are derived from consecutive updates (pixels per ms); the local
+ *  renderer uses them to extrapolate forward to hide network latency. */
 export interface RemotePose {
   x: number;
   y: number;
   direction: Direction;
   chatMessage?: string | null;
+  /** Item id of the weapon the remote player is currently holding (null when unarmed). */
+  equippedItemId?: string | null;
+  /** Timestamp (performance.now) when this pose was received locally. */
+  recvAt: number;
+  /** Velocity in px/ms, estimated from the previous pose. 0,0 if unknown. */
+  vx: number;
+  vy: number;
 }
 
 /** A death record from Convex: victim name, where they fell, when they respawn. */

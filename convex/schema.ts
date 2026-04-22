@@ -14,6 +14,13 @@ export default defineSchema({
     ),
     lastSeen: v.number(),
     chatMessage: v.optional(v.string()),
+    equippedItemId: v.optional(v.union(v.string(), v.null())),
+    kills: v.optional(v.number()),
+    // Ownership fields. `sessionId` is a per-tab UUID minted by the client;
+    // `authed` is true only when the player logged in with credentials.
+    // Guest clients cannot overwrite rows owned by an authed session.
+    sessionId: v.optional(v.string()),
+    authed: v.optional(v.boolean()),
   }).index("by_name", ["name"]),
 
   deaths: defineTable({

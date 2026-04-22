@@ -5,19 +5,27 @@ import type { Direction, DeathRecord, RemotePose } from '../types';
 
 interface Props {
   controlledName: string | null;
+  sessionId: string;
+  authed: boolean;
   posRefs: Record<string, React.MutableRefObject<{ x: number; y: number }>>;
   directionRefOut: React.MutableRefObject<Direction>;
   chatMessageRef: React.MutableRefObject<string | null>;
+  equippedItemIdRef: React.MutableRefObject<string | null>;
   remotePoseRef: React.MutableRefObject<Record<string, RemotePose>>;
   onRemoteChatsChange: (chats: Record<string, string | null>) => void;
+  onRemoteEquippedChange: (eq: Record<string, string | null>) => void;
+  onKillsChange: (kills: Record<string, number>) => void;
   onDeathsChange: (deaths: Map<string, DeathRecord>) => void;
+  /** Fired when the server's row for `controlledName` is owned by a different
+   *  sessionId — means an authed login preempted this client's guest session. */
+  onPreempted?: () => void;
   killActionRef: React.MutableRefObject<((victim: string, x: number, y: number) => void) | null>;
 }
 
 /**
  * Convex multiplayer glue. Rendered only when VITE_CONVEX_URL is set.
- * - Broadcasts controlled player's pose + chat to `players` at 150ms, skipping
- *   frames where nothing changed so idle players generate zero writes.
+ * - Broadcasts the controlled player's pose + chat while moving (fast) and
+ *   idles the write loop when nothing has changed.
  * - Subscribes to `players.list`; projects remote poses into the shared ref
  *   (per-frame read by RoamingAgent) and remote chats into React state (low
  *   frequency, re-renders fine).
@@ -25,14 +33,26 @@ interface Props {
  * - Exposes a `kill` action via ref so the parent's handleAttack can publish
  *   an attack to everyone without needing the Convex hook itself.
  */
+
+/** ms between pose upserts while the player is actively moving. Lower =
+ *  smoother remote, higher Convex write volume. 80ms gives ~12 writes/sec. */
+const MOVE_TICK_MS = 80;
+/** Pixel dedupe threshold — below this, we treat the position as unchanged. */
+const MIN_MOVE_PX = 0.1;
 export function MultiplayerSync({
   controlledName,
+  sessionId,
+  authed,
   posRefs,
   directionRefOut,
   chatMessageRef,
+  equippedItemIdRef,
   remotePoseRef,
   onRemoteChatsChange,
+  onRemoteEquippedChange,
+  onKillsChange,
   onDeathsChange,
+  onPreempted,
   killActionRef,
 }: Props) {
   const upsert = useMutation(api.players.upsert);
@@ -41,15 +61,21 @@ export function MultiplayerSync({
   const players = useQuery(api.players.list);
   const deaths = useQuery(api.players.listDeaths);
 
-  const lastSent = useRef<{ x: number; y: number; direction: Direction; chatMessage: string | null } | null>(null);
+  const lastSent = useRef<{
+    x: number;
+    y: number;
+    direction: Direction;
+    chatMessage: string | null;
+    equippedItemId: string | null;
+  } | null>(null);
 
   // Expose kill through the parent's ref (stable slot, swap implementation).
   useEffect(() => {
     killActionRef.current = (victim, x, y) => {
-      void kill({ victim, x, y });
+      void kill({ victim, x, y, attacker: controlledName ?? undefined });
     };
     return () => { killActionRef.current = null; };
-  }, [kill, killActionRef]);
+  }, [kill, killActionRef, controlledName]);
 
   // Broadcast loop: dedupe against lastSent so a still, silent player writes
   // nothing. When anything changed (pose, facing, chat), send the full payload.
@@ -65,21 +91,26 @@ export function MultiplayerSync({
       const pos = posRef.current;
       const direction = directionRefOut.current;
       const chat = chatMessageRef.current;
+      const equipped = equippedItemIdRef.current;
       const prev = lastSent.current;
-      const movedEnough = !prev || Math.hypot(pos.x - prev.x, pos.y - prev.y) > 0.5;
+      const movedEnough = !prev || Math.hypot(pos.x - prev.x, pos.y - prev.y) > MIN_MOVE_PX;
       const facingChanged = !prev || prev.direction !== direction;
       const chatChanged = !prev || prev.chatMessage !== chat;
-      if (!movedEnough && !facingChanged && !chatChanged) return;
+      const equippedChanged = !prev || prev.equippedItemId !== equipped;
+      if (!movedEnough && !facingChanged && !chatChanged && !equippedChanged) return;
 
-      lastSent.current = { x: pos.x, y: pos.y, direction, chatMessage: chat };
+      lastSent.current = { x: pos.x, y: pos.y, direction, chatMessage: chat, equippedItemId: equipped };
       upsert({
         name,
         x: pos.x,
         y: pos.y,
         direction,
         chatMessage: chat,
+        equippedItemId: equipped,
+        sessionId,
+        authed,
       }).catch(() => { /* transient network blips — next tick retries */ });
-    }, 150);
+    }, MOVE_TICK_MS);
 
     const handleUnload = () => { void disconnect({ name }); };
     window.addEventListener('beforeunload', handleUnload);
@@ -89,35 +120,82 @@ export function MultiplayerSync({
       window.removeEventListener('beforeunload', handleUnload);
       void disconnect({ name });
     };
-  }, [controlledName, posRefs, directionRefOut, chatMessageRef, upsert, disconnect]);
+  }, [controlledName, posRefs, directionRefOut, chatMessageRef, equippedItemIdRef, upsert, disconnect, sessionId, authed]);
 
   // Project players query into remote-pose ref (hot path — ref, not state)
   // and remote-chat state (cold path — React state, few updates).
+  // We estimate a per-remote velocity from two successive updates so the
+  // renderer can extrapolate forward by ~1 packet interval, hiding the
+  // network-round-trip component of the lag.
   const lastChatsJSON = useRef<string>('');
+  const lastEquippedJSON = useRef<string>('');
+  const lastKillsJSON = useRef<string>('');
+  const prevPoseRef = useRef<Record<string, { x: number; y: number; t: number }>>({});
   useEffect(() => {
     if (!players) return;
+    const now = performance.now();
     const nextPoses: Record<string, RemotePose> = {};
     const nextChats: Record<string, string | null> = {};
+    const nextEquipped: Record<string, string | null> = {};
+    const nextKills: Record<string, number> = {};
+    const prevMap = prevPoseRef.current;
+    const keptPrev: Record<string, { x: number; y: number; t: number }> = {};
+    let preempted = false;
     for (const p of players) {
-      if (p.name === controlledName) continue;
+      const rawKills = (p as { kills?: number }).kills;
+      if (typeof rawKills === 'number' && rawKills > 0) nextKills[p.name] = rawKills;
+      if (p.name === controlledName) {
+        const rowSession = (p as { sessionId?: string }).sessionId;
+        if (rowSession && rowSession !== sessionId) preempted = true;
+        continue;
+      }
+      const prev = prevMap[p.name];
+      let vx = 0, vy = 0;
+      if (prev) {
+        const dt = Math.max(1, now - prev.t);
+        const dx = p.x - prev.x;
+        const dy = p.y - prev.y;
+        // Tiny float jitter would otherwise feed noise into extrapolation.
+        if (Math.hypot(dx, dy) > MIN_MOVE_PX) {
+          vx = dx / dt;
+          vy = dy / dt;
+        }
+      }
+      const equipped = (p as { equippedItemId?: string | null }).equippedItemId ?? null;
       nextPoses[p.name] = {
         x: p.x,
         y: p.y,
         direction: p.direction,
         chatMessage: p.chatMessage ?? null,
+        equippedItemId: equipped,
+        recvAt: now,
+        vx,
+        vy,
       };
       nextChats[p.name] = p.chatMessage ?? null;
+      nextEquipped[p.name] = equipped;
+      keptPrev[p.name] = { x: p.x, y: p.y, t: now };
     }
     remotePoseRef.current = nextPoses;
+    prevPoseRef.current = keptPrev;
 
-    // Only re-render parent when the chat map actually changes — most query
-    // updates are pure position churn and shouldn't trigger React re-renders.
-    const serialized = JSON.stringify(nextChats);
-    if (serialized !== lastChatsJSON.current) {
-      lastChatsJSON.current = serialized;
+    const chatsJSON = JSON.stringify(nextChats);
+    if (chatsJSON !== lastChatsJSON.current) {
+      lastChatsJSON.current = chatsJSON;
       onRemoteChatsChange(nextChats);
     }
-  }, [players, controlledName, remotePoseRef, onRemoteChatsChange]);
+    const equippedJSON = JSON.stringify(nextEquipped);
+    if (equippedJSON !== lastEquippedJSON.current) {
+      lastEquippedJSON.current = equippedJSON;
+      onRemoteEquippedChange(nextEquipped);
+    }
+    const killsJSON = JSON.stringify(nextKills);
+    if (killsJSON !== lastKillsJSON.current) {
+      lastKillsJSON.current = killsJSON;
+      onKillsChange(nextKills);
+    }
+    if (preempted && onPreempted) onPreempted();
+  }, [players, controlledName, sessionId, remotePoseRef, onRemoteChatsChange, onRemoteEquippedChange, onKillsChange, onPreempted]);
 
   // Project deaths query into parent state.
   useEffect(() => {

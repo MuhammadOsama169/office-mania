@@ -4,14 +4,20 @@ import { Chest } from './Chest';
 import { WorldLayer } from './WorldLayer';
 import { ChatBar } from './ChatBar';
 import { MultiplayerSync } from './MultiplayerSync';
+import { MobileControls } from './MobileControls';
+import { PuzzleModal } from './PuzzleModal';
+import { PuzzleMonitor } from './PuzzleMonitor';
+import { useIsTouchDevice } from '../hooks/useIsTouchDevice';
 import { avatars } from '../data/avatars';
 import { pickRandomItem } from '../data/items';
+import { pickRandomMeme, scramble, swapPieces } from '../data/memes';
+import { getTopTimes, recordTime, formatTime, type PuzzleScore } from '../data/puzzleScores';
 import { isNearby, findNearest } from '../lib/proximity';
 import { sfx, SFX } from '../lib/audio';
 import {
   WORLD_W, WORLD_H, WALLS, DOORWAYS, ROOMS, CORRIDOR,
-  WALKABLE_ROOMS, WALKABLE_OPENINGS,
-  buildFurniture, getRoom,
+  WALKABLE_ROOMS, WALKABLE_OPENINGS, PUZZLE_STATIONS,
+  buildFurniture, getRoom, isInGreenZone,
 } from '../data/mapLayout';
 import type { ChestState, DeathRecord, Direction, Item, MoveBounds, FurnitureItem, RemotePose, RoomId } from '../types';
 
@@ -34,39 +40,6 @@ function FurnitureSprite({ item }: { item: FurnitureItem }) {
         zIndex: item.zIndex ?? Math.floor(item.y + item.h),
       }}
     />
-  );
-}
-
-function DeathMarker({ name, x, y, respawnAt }: { name: string; x: number; y: number; respawnAt: number }) {
-  const [timeLeft, setTimeLeft] = useState('');
-
-  useEffect(() => {
-    function tick() {
-      const remaining = Math.max(0, respawnAt - Date.now());
-      const mins = Math.floor(remaining / 60000);
-      const secs = Math.floor((remaining % 60000) / 1000);
-      setTimeLeft(`${mins}:${secs.toString().padStart(2, '0')}`);
-    }
-    tick();
-    const interval = setInterval(tick, 1000);
-    return () => clearInterval(interval);
-  }, [respawnAt]);
-
-  return (
-    <div
-      className="absolute flex flex-col items-center pointer-events-none"
-      style={{ left: x, top: y, zIndex: Math.floor(y) + 1 }}
-    >
-      <img
-        src="/sprites/items/S_Death02.png"
-        alt="dead"
-        style={{ width: 40, height: 40, imageRendering: 'pixelated', opacity: 0.8 }}
-      />
-      <span className="text-[10px] text-red-400 font-bold" style={{ textShadow: '0 1px 3px rgba(0,0,0,0.9)' }}>
-        {name}
-      </span>
-      <span className="text-[9px] text-white/50 font-mono">{timeLeft}</span>
-    </div>
   );
 }
 
@@ -113,13 +86,16 @@ const nextChestId = () => `chest_${++chestIdCounter}`;
 interface Props {
   starredNames: Set<string>;
   controlledName: string | null;
+  sessionId: string;
+  authed: boolean;
   onIdleDisconnect?: () => void;
+  onPreempted?: () => void;
 }
 
 const IDLE_TIMEOUT_MS = 2 * 60 * 1000;
 const IDLE_POLL_MS = 2000;
 
-export function OfficeScene({ starredNames, controlledName, onIdleDisconnect }: Props) {
+export function OfficeScene({ starredNames, controlledName, sessionId, authed, onIdleDisconnect, onPreempted }: Props) {
   // Position refs for all agents (for proximity checks + camera follow)
   const agentPosRefs = useRef<Record<string, React.MutableRefObject<{ x: number; y: number }>>>(
     Object.fromEntries(avatars.map((a) => [a.name, { current: { x: 0, y: 0 } }]))
@@ -134,9 +110,10 @@ export function OfficeScene({ starredNames, controlledName, onIdleDisconnect }: 
   // `directionRefOut`. MultiplayerSync reads this when it broadcasts pose.
   const controlledDirectionRef = useRef<Direction>('down');
 
-  // Latest chat message to broadcast — mirrors playerChatMessage state so the
-  // sync interval can read it without being coupled to React render cycles.
+  // Mirrored from playerChatMessage / inventory state so the broadcast loop
+  // can read them without tying itself to React render cycles.
   const chatMessageRef = useRef<string | null>(null);
+  const equippedItemIdRef = useRef<string | null>(null);
 
   // Filled in by MultiplayerSync — call this when the local attack lands to
   // propagate the kill to every other browser.
@@ -147,11 +124,30 @@ export function OfficeScene({ starredNames, controlledName, onIdleDisconnect }: 
   const [inventory, setInventory] = useState<Item | null>(null);
   const [deadAgents, setDeadAgents] = useState<Map<string, DeathRecord>>(new Map());
   const [remoteChats, setRemoteChats] = useState<Record<string, string | null>>({});
+  const [remoteEquipped, setRemoteEquipped] = useState<Record<string, string | null>>({});
   const [emptyChestMsg, setEmptyChestMsg] = useState<{ x: number; y: number; key: number } | null>(null);
   const emptyMsgKey = useRef(0);
   const [playerChatMessage, setPlayerChatMessage] = useState<string | null>(null);
-  // Keep the ref synced with state so the broadcast loop picks up chat updates.
+  const chatInputRef = useRef<HTMLInputElement | null>(null);
   useEffect(() => { chatMessageRef.current = playerChatMessage; }, [playerChatMessage]);
+  useEffect(() => { equippedItemIdRef.current = inventory?.id ?? null; }, [inventory]);
+
+  // Local-only puzzle state. Intentionally not in Convex — per-player,
+  // reload-loss acceptable, saves DB traffic on every tile swap.
+  // `chestId` is null when the puzzle was started from a conference monitor
+  // rather than a world chest — claim just grants the weapon in that case.
+  interface PuzzleState {
+    chestId: string | null;
+    memeUrl: string;
+    gridSize: number;
+    pieces: number[];
+    awardedItem: Item | null;
+    awardShown: boolean;
+  }
+  const [puzzle, setPuzzle] = useState<PuzzleState | null>(null);
+  const [topTimes, setTopTimes] = useState<PuzzleScore[]>([]);
+  const [kills, setKills] = useState<Record<string, number>>({});
+  useEffect(() => { setTopTimes(getTopTimes()); }, []);
 
   // Ding when a remote player starts saying something new (including when
   // their bubble text changes). First mount seeds the prev map silently so
@@ -173,7 +169,11 @@ export function OfficeScene({ starredNames, controlledName, onIdleDisconnect }: 
   useEffect(() => {
     const onResize = () => setDims({ w: window.innerWidth, h: window.innerHeight });
     window.addEventListener('resize', onResize);
-    return () => window.removeEventListener('resize', onResize);
+    window.addEventListener('orientationchange', onResize);
+    return () => {
+      window.removeEventListener('resize', onResize);
+      window.removeEventListener('orientationchange', onResize);
+    };
   }, []);
 
   // Idle auto-disconnect: if the controlled player's position is unchanged
@@ -250,6 +250,8 @@ export function OfficeScene({ starredNames, controlledName, onIdleDisconnect }: 
 
   const handleChestOpen = useCallback((chestId: string, skipProximity = false) => {
     if (!controlledName) return;
+    if (deadAgents.has(controlledName)) return;
+    if (puzzle) return; // already solving — ignore further chest taps
     const chest = chests.find((c) => c.id === chestId && !c.opened);
     if (!chest) return;
 
@@ -260,88 +262,182 @@ export function OfficeScene({ starredNames, controlledName, onIdleDisconnect }: 
       if (!isNearby(playerCenter, { x: chest.x + 24, y: chest.y + 24 }, 100)) return;
     }
 
-    setChests((prev) => prev.map((c) => {
-      if (c.id !== chestId || c.opened) return c;
-      const item = pickRandomItem();
-      if (item) {
-        setInventory(item);
-      } else {
-        emptyMsgKey.current++;
-        setEmptyChestMsg({ x: c.x, y: c.y - 10, key: emptyMsgKey.current });
-        setTimeout(() => setEmptyChestMsg(null), 2000);
-      }
-      return { ...c, opened: true, item };
-    }));
-  }, [controlledName, chests]);
+    const gridSize = 2;
+    setPuzzle({
+      chestId,
+      memeUrl: pickRandomMeme(),
+      gridSize,
+      pieces: scramble(gridSize * gridSize),
+      awardedItem: null,
+      awardShown: false,
+    });
+  }, [controlledName, chests, deadAgents, puzzle]);
 
-  // E key: open nearest unopened chest
+  const handlePuzzleSwap = useCallback((a: number, b: number) => {
+    setPuzzle((p) => (p && !p.awardShown ? { ...p, pieces: swapPieces(p.pieces, a, b) } : p));
+  }, []);
+
+  const handlePuzzleRefresh = useCallback(() => {
+    setPuzzle((p) => (p && !p.awardShown
+      ? { ...p, memeUrl: pickRandomMeme(p.memeUrl), pieces: scramble(p.gridSize * p.gridSize) }
+      : p));
+  }, []);
+
+  const handlePuzzleGiveUp = useCallback(() => {
+    setPuzzle(null);
+  }, []);
+
+  // Solve: roll the loot (preserves items.ts 30% empty) and reveal the reward
+  // overlay. The modal stays open until the user hits Claim.
+  const handlePuzzleSolve = useCallback((elapsedSeconds: number) => {
+    setTopTimes(recordTime(elapsedSeconds, controlledName || '—'));
+    setPuzzle((p) => {
+      if (!p || p.awardShown) return p;
+      return { ...p, awardedItem: pickRandomItem(), awardShown: true };
+    });
+  }, [controlledName]);
+
+  const handlePuzzleClaim = useCallback(() => {
+    setPuzzle((p) => {
+      if (!p || !p.awardShown) return p;
+      const { chestId, awardedItem } = p;
+      if (awardedItem) {
+        setInventory(awardedItem);
+      } else if (chestId) {
+        const c = chests.find((ch) => ch.id === chestId);
+        if (c) {
+          emptyMsgKey.current++;
+          setEmptyChestMsg({ x: c.x, y: c.y - 10, key: emptyMsgKey.current });
+          setTimeout(() => setEmptyChestMsg(null), 2000);
+        }
+      }
+      if (chestId) {
+        setChests((prev) => prev.map((c) => (c.id === chestId ? { ...c, opened: true, item: awardedItem } : c)));
+      }
+      return null;
+    });
+  }, [chests]);
+
+  const handleMonitorClick = useCallback(() => {
+    if (!controlledName) return;
+    if (deadAgents.has(controlledName)) return;
+    if (puzzle) return;
+    const gridSize = 2;
+    setPuzzle({
+      chestId: null,
+      memeUrl: pickRandomMeme(),
+      gridSize,
+      pieces: scramble(gridSize * gridSize),
+      awardedItem: null,
+      awardShown: false,
+    });
+  }, [controlledName, deadAgents, puzzle]);
+
+  // E key / mobile "E" button: interact with the nearest thing — a puzzle
+  // monitor wins over a chest when both are in range, since monitors are the
+  // only interaction in the conference (green zone) and chests spawn outside.
   useEffect(() => {
     if (!controlledName) return;
     function onKeyDown(e: KeyboardEvent) {
       if (e.key !== 'e' && e.key !== 'E') return;
+      if (deadAgents.has(controlledName!)) return;
+      if (puzzle) return;
       const playerPos = agentPosRefs.current[controlledName!]?.current;
       if (!playerPos) return;
       const playerCenter = { x: playerPos.x + 24, y: playerPos.y + 80 };
+
+      const nearestMonitor = findNearest(
+        playerCenter,
+        PUZZLE_STATIONS.map((s) => ({ x: s.x + 24, y: s.y + 48 })),
+        140,
+      );
+      if (nearestMonitor >= 0) {
+        handleMonitorClick();
+        return;
+      }
+
       const unopened = chests.filter((c) => !c.opened);
-      const nearest = findNearest(playerCenter, unopened.map((c) => ({ x: c.x + 24, y: c.y + 24 })), 80);
-      if (nearest >= 0) handleChestOpen(unopened[nearest].id);
+      const nearestChest = findNearest(
+        playerCenter,
+        unopened.map((c) => ({ x: c.x + 24, y: c.y + 24 })),
+        80,
+      );
+      if (nearestChest >= 0) handleChestOpen(unopened[nearestChest].id);
     }
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [controlledName, chests, handleChestOpen]);
+  }, [controlledName, chests, handleChestOpen, handleMonitorClick, deadAgents, puzzle]);
 
   const handleAttack = useCallback((attackerPos: { x: number; y: number }) => {
     if (!inventory || inventory.type !== 'weapon') return;
+    if (!controlledName || deadAgents.has(controlledName)) return;
+
+    // Attacker feet — used for the green-zone check too (safe while standing in it).
+    const attackerFeet = { x: attackerPos.x + 24, y: attackerPos.y + 80 };
+    if (isInGreenZone(attackerFeet.x, attackerFeet.y)) return;
 
     const targets = avatars
       .filter((a) => a.name !== controlledName && !deadAgents.has(a.name))
-      .map((a) => ({ name: a.name, pos: agentPosRefs.current[a.name]?.current || { x: -999, y: -999 } }));
+      .map((a) => {
+        const p = agentPosRefs.current[a.name]?.current || { x: -999, y: -999 };
+        return { name: a.name, pos: p, feet: { x: p.x + 24, y: p.y + 80 } };
+      });
     const positions = targets.map((t) => t.pos);
     const nearest = findNearest(attackerPos, positions, 60);
 
     if (nearest >= 0) {
-      const victim = targets[nearest].name;
-      const victimPos = { ...positions[nearest] };
+      const victim = targets[nearest];
+      // Green zone protects victims too — no kills when they're standing inside.
+      if (isInGreenZone(victim.feet.x, victim.feet.y)) return;
+
       setInventory(null);
 
       if (MULTIPLAYER_ENABLED && killActionRef.current) {
-        // Publish the kill; the deaths subscription feeds every browser
-        // (including this one) so deadAgents flips globally.
-        killActionRef.current(victim, victimPos.x, victimPos.y);
+        killActionRef.current(victim.name, victim.pos.x, victim.pos.y);
       } else {
-        const respawnAt = Date.now() + 60_000;
-        setDeadAgents((prev) => new Map([...prev, [victim, { x: victimPos.x, y: victimPos.y, respawnAt }]]));
+        const respawnAt = Date.now() + 30_000;
+        setDeadAgents((prev) => new Map([...prev, [victim.name, { x: victim.pos.x, y: victim.pos.y, respawnAt }]]));
         setTimeout(() => {
           setDeadAgents((prev) => {
             const next = new Map(prev);
-            next.delete(victim);
+            next.delete(victim.name);
             return next;
           });
-        }, 60_000);
+        }, 30_000);
       }
     }
   }, [inventory, controlledName, deadAgents]);
 
-  /** One agent per home room. Each roams inside their room only. */
+  /** Everybody spawns in the conference on first load (so all players gather
+   *  in the green zone), but the AI's long-term roaming rect is its home-room.
+   *  Since the AI's stepToward is straight-line (no pathfinding), bots will
+   *  drift through walls as they leave the conference — visually harmless. */
   const agents = useMemo(() => {
+    const conf = getRoom('conference').interior;
+    const pad = 40;
+    const cols = 4;
     return avatars.map((avatar, i) => {
       const roomId: RoomId = avatar.homeRoomId ?? 'conference';
-      const r = getRoom(roomId).interior;
-      const cx = (r.minX + r.maxX) / 2 + (Math.random() - 0.5) * 80;
-      const cy = (r.minY + r.maxY) / 2 + 40 + (Math.random() - 0.5) * 40;
-      // Enter sliding in from above the room
-      const fromX = cx;
-      const fromY = r.minY - 80;
-      const pad = 40;
+      const home = getRoom(roomId).interior;
+      // Spawn position — inside conference, loose 4-col grid.
+      const col = i % cols;
+      const row = Math.floor(i / cols);
+      const usableW = (conf.maxX - pad) - (conf.minX + pad);
+      const usableH = (conf.maxY - pad) - (conf.minY + pad);
+      const spawnX = conf.minX + pad + (col + 0.5) * (usableW / cols) + (Math.random() - 0.5) * 30;
+      const spawnY = conf.minY + pad + (row + 0.7) * (usableH / 2.5) + (Math.random() - 0.5) * 24;
+      // Entry animation — slide in from above conference.
+      const fromX = spawnX;
+      const fromY = conf.minY - 80;
       return {
         avatar,
-        startX: cx, startY: cy,
+        startX: spawnX, startY: spawnY,
         enterFromX: fromX, enterFromY: fromY,
         enterDelay: 0.3 + i * 0.12,
-        roamMinX: r.minX + pad,
-        roamMaxX: r.maxX - pad - 40,
-        roamMinY: r.minY + pad,
-        roamMaxY: r.maxY - pad,
+        roamMinX: home.minX + pad,
+        roamMaxX: home.maxX - pad - 40,
+        roamMinY: home.minY + pad,
+        roamMaxY: home.maxY - pad,
       };
     });
   }, []);
@@ -349,13 +445,20 @@ export function OfficeScene({ starredNames, controlledName, onIdleDisconnect }: 
   const playerPosRef = controlledName ? agentPosRefs.current[controlledName] : null;
 
   // Game scale — zoom the pixel world up on large monitors so sprites and
-  // rooms aren't tiny. The design resolution is 1280×800; we scale up so
-  // whichever dimension fills the viewport, clamped to [1, 2.5] so ultra-
-  // wide setups don't end up showing less than one full room.
-  const gameScale = Math.max(
-    1,
-    Math.min(2.5, Math.min(dims.w / 1280, dims.h / 800)),
-  );
+  // rooms aren't tiny. The design resolution is 1280×800; on mobile we let
+  // the scale drop below 1 (down to 0.7) so the character isn't a giant
+  // sprite covering half the screen.
+  //
+  // `fillScale` is the minimum zoom required for the world (WORLD_W × WORLD_H)
+  // to cover the viewport on at least one axis — without it, ultrawide or
+  // 4K monitors would show black bars next to the map. We take the max of
+  // the design-target scale and fillScale, so the world always extends to
+  // the viewport edges on large desktops.
+  const isTouch = useIsTouchDevice();
+  const minScale = isTouch ? 0.7 : 1;
+  const fillScale = Math.max(dims.w / WORLD_W, dims.h / WORLD_H);
+  const targetScale = Math.min(2.75, Math.min(dims.w / 1280, dims.h / 800));
+  const gameScale = Math.max(minScale, fillScale, targetScale);
   const effectiveW = dims.w / gameScale;
   const effectiveH = dims.h / gameScale;
 
@@ -424,13 +527,62 @@ export function OfficeScene({ starredNames, controlledName, onIdleDisconnect }: 
               fontSize: 10,
               fontWeight: 700,
               letterSpacing: 1.5,
-              color: 'rgba(40,60,90,0.45)',
+              color: r.id === 'conference' ? 'rgba(80,180,110,0.85)' : 'rgba(40,60,90,0.45)',
               zIndex: 1,
             }}
           >
             {r.name.toUpperCase()}
           </div>
         ))}
+
+        {/* Green-zone overlay — makes the safe zone unmistakable. We layer
+         *  a semi-opaque green wash (so even grayscale floor sprites tint)
+         *  plus an inset glow ring that reads as a boundary. */}
+        {(() => {
+          const conf = getRoom('conference').interior;
+          const w = conf.maxX - conf.minX;
+          const h = conf.maxY - conf.minY;
+          return (
+            <>
+              <div
+                className="absolute pointer-events-none"
+                style={{
+                  left: conf.minX,
+                  top: conf.minY,
+                  width: w,
+                  height: h,
+                  background: 'rgba(70, 200, 110, 0.28)',
+                  boxShadow: 'inset 0 0 60px rgba(40, 200, 90, 0.55)',
+                  border: '2px dashed rgba(120, 240, 150, 0.55)',
+                  borderRadius: 2,
+                  zIndex: 2,
+                }}
+              />
+              {/* Bold "GREEN ZONE — NO KILLS" banner near the top of the room */}
+              <div
+                className="absolute pointer-events-none select-none font-mono"
+                style={{
+                  left: conf.minX + w / 2,
+                  top: conf.minY + 22,
+                  transform: 'translateX(-50%)',
+                  padding: '3px 10px',
+                  borderRadius: 999,
+                  fontSize: 10,
+                  fontWeight: 800,
+                  letterSpacing: 1.6,
+                  color: 'rgba(220, 255, 230, 0.95)',
+                  background: 'rgba(28, 120, 60, 0.78)',
+                  border: '1px solid rgba(130, 240, 160, 0.6)',
+                  boxShadow: '0 2px 10px rgba(0,0,0,0.35), 0 0 18px rgba(80,220,120,0.35)',
+                  zIndex: 3,
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                🛡 GREEN ZONE · NO KILLS
+              </div>
+            </>
+          );
+        })()}
 
         {/* Walls — thick black rectangles on top of floor */}
         {WALLS.map((w, i) => (
@@ -471,9 +623,17 @@ export function OfficeScene({ starredNames, controlledName, onIdleDisconnect }: 
           />
         ))}
 
-        {/* Agents — one per home room, camera follows the controlled one only */}
+        {/* Puzzle monitors — conference-room stations that launch a meme puzzle */}
+        {PUZZLE_STATIONS.map((s) => (
+          <PuzzleMonitor key={s.id} x={s.x} y={s.y} onClick={handleMonitorClick} />
+        ))}
+
+        {/* Agents — one per home room, camera follows the controlled one only.
+         *  Dead agents still render here (as an angel) so they can keep moving
+         *  and chatting until respawn; no separate death marker is drawn. */}
         {agents.map((a) => {
           const isControlled = controlledName === a.avatar.name;
+          const deathRec = deadAgents.get(a.avatar.name);
           return (
             <RoamingAgent
               key={a.avatar.name}
@@ -484,7 +644,9 @@ export function OfficeScene({ starredNames, controlledName, onIdleDisconnect }: 
               moveBounds={isControlled ? moveBounds : undefined}
               starred={starredNames.has(a.avatar.name.toLowerCase())}
               equippedItem={isControlled ? inventory : undefined}
-              dead={deadAgents.has(a.avatar.name)}
+              equippedItemId={isControlled ? (inventory?.id ?? null) : (remoteEquipped[a.avatar.name] ?? null)}
+              dead={!!deathRec}
+              respawnAt={deathRec?.respawnAt}
               onAttack={isControlled ? handleAttack : undefined}
               posRef={agentPosRefs.current[a.avatar.name]}
               chatMessage={isControlled ? playerChatMessage : (remoteChats[a.avatar.name] ?? undefined)}
@@ -503,11 +665,6 @@ export function OfficeScene({ starredNames, controlledName, onIdleDisconnect }: 
             />
           );
         })}
-
-        {/* Death markers — inside world so they scroll with the camera */}
-        {Array.from(deadAgents.entries()).map(([name, { x, y, respawnAt }]) => (
-          <DeathMarker key={name} name={name} x={x} y={y} respawnAt={respawnAt} />
-        ))}
 
         {/* Empty chest floating text (world-positioned) */}
         {emptyChestMsg && (
@@ -533,12 +690,14 @@ export function OfficeScene({ starredNames, controlledName, onIdleDisconnect }: 
       {/* Screen-fixed HUD (stays put while world scrolls) */}
       {controlledName && inventory && (
         <div
-          className="fixed bottom-20 left-1/2 -translate-x-1/2 flex items-center gap-2 px-4 py-2 rounded-xl"
+          className="fixed left-1/2 -translate-x-1/2 flex items-center gap-2 px-3 py-2 rounded-xl"
           style={{
+            bottom: isTouch ? 'calc(env(safe-area-inset-bottom) + 164px)' : 80,
             background: 'rgba(26,26,26,0.85)',
             backdropFilter: 'blur(8px)',
             border: '1px solid rgba(255,255,255,0.08)',
             zIndex: 99999,
+            maxWidth: '90vw',
           }}
         >
           <img
@@ -546,8 +705,10 @@ export function OfficeScene({ starredNames, controlledName, onIdleDisconnect }: 
             alt={inventory.name}
             style={{ width: 28, height: 28, imageRendering: 'pixelated' }}
           />
-          <span className="text-xs text-white/70 font-medium">{inventory.name}</span>
-          <span className="text-[10px] text-white/30 ml-1">[SPACE to attack]</span>
+          <span className="text-xs text-white/70 font-medium whitespace-nowrap">{inventory.name}</span>
+          {!isTouch && (
+            <span className="text-[10px] text-white/30 ml-1 whitespace-nowrap">[SPACE to attack]</span>
+          )}
         </div>
       )}
 
@@ -557,13 +718,22 @@ export function OfficeScene({ starredNames, controlledName, onIdleDisconnect }: 
           hasActiveBubble={!!playerChatMessage}
           onSay={(text) => { sfx.play(SFX.chat, 0.5); setPlayerChatMessage(text); }}
           onClear={() => setPlayerChatMessage(null)}
+          inputRef={chatInputRef}
         />
+      )}
+
+      {/* Mobile keypad — only on coarse-pointer devices */}
+      {controlledName && (
+        <MobileControls onChat={() => chatInputRef.current?.focus()} />
       )}
 
       {/* Help overlay (top-left corner, always visible) */}
       <div
-        className="fixed top-3 left-3 pointer-events-none select-none"
+        className="fixed pointer-events-none select-none"
         style={{
+          top: 'calc(env(safe-area-inset-top) + 8px)',
+          left: 'calc(env(safe-area-inset-left) + 8px)',
+          right: isTouch ? 'calc(env(safe-area-inset-right) + 8px)' : undefined,
           background: 'rgba(0,0,0,0.55)',
           backdropFilter: 'blur(6px)',
           border: '1px solid rgba(255,255,255,0.06)',
@@ -574,21 +744,124 @@ export function OfficeScene({ starredNames, controlledName, onIdleDisconnect }: 
           fontFamily: 'monospace',
           letterSpacing: 0.5,
           zIndex: 99999,
+          textAlign: isTouch ? 'center' : undefined,
+          maxWidth: isTouch ? undefined : '90vw',
         }}
       >
-        WASD move · E open · SPACE attack · ENTER chat
+        {isTouch
+          ? 'D-pad move · E open · ⚔ attack · 💬 chat'
+          : 'WASD move · E open · SPACE attack · ENTER chat'}
+      </div>
+
+      <div
+        className="fixed select-none pointer-events-none flex flex-col gap-2"
+        style={{
+          top: 'calc(env(safe-area-inset-top) + 8px)',
+          right: 'calc(env(safe-area-inset-right) + 8px)',
+          zIndex: 99999,
+        }}
+      >
+        {topTimes.length > 0 && (
+          <div
+            style={{
+              background: 'rgba(0,0,0,0.55)',
+              backdropFilter: 'blur(6px)',
+              border: '1px solid rgba(255,231,146,0.18)',
+              borderRadius: 8,
+              padding: '6px 10px',
+              fontFamily: 'monospace',
+              minWidth: 170,
+            }}
+          >
+            <div className="text-[10px] font-bold tracking-wider text-amber-200/85 mb-1">
+              🏆 MEME BEST
+            </div>
+            {topTimes.map((t, i) => (
+              <div
+                key={i}
+                className="flex items-center gap-2 text-[10px] tabular-nums"
+                style={{ color: i === 0 ? 'rgba(255,231,146,0.95)' : 'rgba(255,255,255,0.55)' }}
+              >
+                <span className="w-4">#{i + 1}</span>
+                <span className="flex-1 truncate">{t.name}</span>
+                <span>{formatTime(t.seconds)}</span>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {(() => {
+          const entries = Object.entries(kills)
+            .filter(([, n]) => n > 0)
+            .sort((a, b) => b[1] - a[1])
+            .slice(0, 5);
+          if (entries.length === 0) return null;
+          return (
+            <div
+              style={{
+                background: 'rgba(0,0,0,0.55)',
+                backdropFilter: 'blur(6px)',
+                border: '1px solid rgba(255,120,120,0.22)',
+                borderRadius: 8,
+                padding: '6px 10px',
+                fontFamily: 'monospace',
+                minWidth: 170,
+              }}
+            >
+              <div className="text-[10px] font-bold tracking-wider text-red-300/85 mb-1">
+                🗡 KNOCKOUTS
+              </div>
+              {entries.map(([name, n], i) => (
+                <div
+                  key={name}
+                  className="flex items-center gap-2 text-[10px] tabular-nums"
+                  style={{
+                    color: name === controlledName
+                      ? 'rgba(255,231,146,0.95)'
+                      : (i === 0 ? 'rgba(255,200,200,0.95)' : 'rgba(255,255,255,0.55)'),
+                  }}
+                >
+                  <span className="w-4">#{i + 1}</span>
+                  <span className="flex-1 truncate">{name}</span>
+                  <span>{n}</span>
+                </div>
+              ))}
+            </div>
+          );
+        })()}
       </div>
 
       {MULTIPLAYER_ENABLED && (
         <MultiplayerSync
           controlledName={controlledName}
+          sessionId={sessionId}
+          authed={authed}
           posRefs={agentPosRefs.current}
           directionRefOut={controlledDirectionRef}
           chatMessageRef={chatMessageRef}
+          equippedItemIdRef={equippedItemIdRef}
           remotePoseRef={remotePoseRef}
           onRemoteChatsChange={setRemoteChats}
+          onRemoteEquippedChange={setRemoteEquipped}
+          onKillsChange={setKills}
           onDeathsChange={setDeadAgents}
+          onPreempted={onPreempted}
           killActionRef={killActionRef}
+        />
+      )}
+
+      {puzzle && (
+        <PuzzleModal
+          memeUrl={puzzle.memeUrl}
+          pieces={puzzle.pieces}
+          gridSize={puzzle.gridSize}
+          onSwap={handlePuzzleSwap}
+          onGiveUp={handlePuzzleGiveUp}
+          onRefresh={handlePuzzleRefresh}
+          onSolve={handlePuzzleSolve}
+          onClaim={handlePuzzleClaim}
+          awardedItem={puzzle.awardShown ? puzzle.awardedItem : undefined}
+          emptyAward={puzzle.awardShown && !puzzle.awardedItem}
         />
       )}
     </div>

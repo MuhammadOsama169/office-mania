@@ -15,11 +15,18 @@ export function Chest({ x, y, opened, item, onClick }: Props) {
       className="absolute cursor-pointer"
       style={{ left: x, top: y, zIndex: 9000 }}
       initial={{ scale: 0, opacity: 0 }}
-      animate={{ scale: 1, opacity: opened ? 0.4 : 1 }}
-      transition={{ type: 'spring', stiffness: 300, damping: 20 }}
+      animate={
+        opened
+          ? { scale: [1, 1.18, 1], rotate: [0, -7, 6, 0], opacity: 0.4 }
+          : { scale: 1, rotate: 0, opacity: 1 }
+      }
+      transition={
+        opened
+          ? { duration: 0.55, ease: 'easeOut' }
+          : { type: 'spring', stiffness: 300, damping: 20 }
+      }
       onClick={onClick}
     >
-      {/* Item floating above opened chest */}
       {opened && item && (
         <motion.img
           src={item.icon}
@@ -27,8 +34,8 @@ export function Chest({ x, y, opened, item, onClick }: Props) {
           className="absolute left-1/2 -translate-x-1/2"
           style={{ top: -30, width: 24, height: 24, imageRendering: 'pixelated' }}
           initial={{ y: 0, opacity: 1 }}
-          animate={{ y: -20, opacity: 0 }}
-          transition={{ duration: 1.5, ease: 'easeOut' }}
+          animate={{ y: -28, opacity: 0 }}
+          transition={{ duration: 1.5, ease: 'easeOut', delay: 0.2 }}
         />
       )}
       <img

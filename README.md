@@ -1,62 +1,79 @@
 # Office Mania
 
-A browser-based multiplayer office scene built with React, Vite, and (optionally) Convex for realtime state.
+Created by **Muhammad Osama**.
+
+A top-down pixel-art office game you play in the browser. Walk around with
+WASD, chat with everyone, click on characters to hear their catchphrases,
+solve meme puzzles at the conference monitors to unlock weapons, then knock
+each other out in any room that isn't the green zone. Works single-player
+out of the box; multiplayer is opt-in via Convex.
 
 ## Stack
-- React 19 + TypeScript + Vite 8
-- Tailwind CSS v4
-- GSAP + Framer Motion for animation
-- Convex (optional) for realtime backend
 
-## Local development
+React 19 · Vite 8 · TypeScript · Tailwind CSS v4 · Framer Motion · @dnd-kit ·
+optional [Convex](https://convex.dev) for realtime state.
+
+## Quick start
 
 ```bash
 npm ci
-cp .env.example .env.local   # then fill in values
 npm run dev
 ```
 
-The app runs without Convex configured — `VITE_CONVEX_URL` can be left empty during early development. When you're ready for realtime state, run `npx convex dev` (see below).
+That's it for local single-player. Open `http://localhost:5173`, pick a
+character, play.
 
-## Environment variables
-
-| Variable | Purpose | Where set |
-| --- | --- | --- |
-| `VITE_CONVEX_URL` | Convex deployment URL (prod or dev) | `.env.local` locally, host dashboard in prod |
-| `VITE_AVATAR_CREDS` | JSON array of `{ name, phone, code }` avatar credentials. **Note: `VITE_*` vars are bundled into the client and readable by anyone with the site URL — this is not real auth.** | `.env.local` locally, host dashboard in prod |
-
-## Convex setup
-
-First time only:
+If you want credentialed login or multiplayer, copy the env template first:
 
 ```bash
-npx convex dev
+cp .env.example .env.local
 ```
 
-This creates a Convex project, writes `CONVEX_DEPLOYMENT` + `VITE_CONVEX_URL` into `.env.local`, and starts a dev function server. Leave it running alongside `npm run dev`.
+## Multiplayer (optional)
 
-For production:
+Two terminals:
 
 ```bash
-npx convex deploy
+npx convex dev   # starts the Convex dev backend; populates VITE_CONVEX_URL
+npm run dev      # the game
 ```
 
-This pushes the functions in `convex/` to your prod deployment and prints the prod URL. Put that URL in `VITE_CONVEX_URL` in your Vercel/Netlify dashboard.
+`.env.local` is written automatically by `npx convex dev` the first time.
+On a host (Netlify / Vercel) set `VITE_CONVEX_URL` as an env var — the repo
+already ships `netlify.toml` and `vercel.json` with SPA fallback.
 
-## Deployment
+## Contributing
 
-The project ships with configs for both hosts. Pick one.
+Pull requests welcome.
 
-### Vercel
-1. Import the repo in the Vercel dashboard.
-2. Framework preset: **Vite** (auto-detected).
-3. Add env vars `VITE_CONVEX_URL` and `VITE_AVATAR_CREDS`.
-4. Deploy.
+- Fork the repo, branch off `main`, open a PR.
+- `npm run build` must pass before you push.
+- **No secrets in commits.** `.env.local` is gitignored and must stay that
+  way. Don't hard-code phone numbers / API keys anywhere in `src` or
+  `convex` — use env vars.
+- Prefer small focused PRs over sweeping refactors.
+- Comments explain *why*, not *what* — mimic the terse style in
+  `src/components/PixelAgent.tsx` and `src/components/MultiplayerSync.tsx`.
+- If you touch a file while working on something else, don't also reformat
+  it; keep diffs reviewable.
 
-### Netlify
-1. Import the repo in the Netlify dashboard.
-2. Build settings auto-loaded from `netlify.toml` (`npm run build` → `dist`).
-3. Add env vars `VITE_CONVEX_URL` and `VITE_AVATAR_CREDS`.
-4. Deploy.
+## A word on credentials
 
-Both configs include an SPA fallback so any path falls back to `index.html`.
+`src/data/credentials.ts` reads an optional JSON list from
+`VITE_AVATAR_CREDS` so trusted people can "claim" a character from a guest.
+It is **not authentication** — every `VITE_*` variable is baked into the
+client bundle and publicly readable. See the file header for the full
+caveat. For anything that actually needs auth, move the check server-side
+(Convex, or any backend of your choice).
+
+## Crawlers
+
+`public/robots.txt` disallows all known AI / LLM crawlers (GPTBot, ClaudeBot,
+CCBot, PerplexityBot, Google-Extended, etc.) plus a catch-all `User-agent: *
+Disallow: /`. Well-behaved bots honour it; malicious ones won't, so it's a
+hint rather than a fence.
+
+## License
+
+TBD — pick a license and drop a `LICENSE` file at the repo root before
+making the GitHub repo public. MIT is a reasonable default for a hobby game.

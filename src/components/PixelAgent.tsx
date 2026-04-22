@@ -3,6 +3,8 @@ import type { Direction, AnimState, SpriteProps, RoamingAgentProps } from '../ty
 import { FRAME_W, FRAME_H, getFrameCol, getFrameDuration, drawFrame } from '../lib/spriteRenderer';
 import { randomTarget, directionToward, randomIdleState, stepToward, applyKeyboard } from '../lib/movement';
 import { sfx, SFX } from '../lib/audio';
+import { items } from '../data/items';
+import { getPhrase, phraseCount } from '../data/characterTraits';
 
 // ─── Sprite renderer ────────────────────────────────────────────────
 // Draws a single animated pixel character on a canvas.
@@ -73,16 +75,89 @@ export function PixelAgent({ charIndex, direction = 'down', state = 'idle', scal
 
 // ─── Speech bubble ──────────────────────────────────────────────────
 
-function SpeechBubble({ message }: { message: string }) {
+function SpeechBubble({ message, ghost }: { message: string; ghost?: boolean }) {
   return (
     <div style={{
-      background: '#fff', color: '#1a1a1a', fontSize: 9, fontWeight: 600,
-      padding: '3px 7px', borderRadius: 6, whiteSpace: 'nowrap', maxWidth: 140,
-      textAlign: 'center', lineHeight: 1.3, boxShadow: '0 2px 8px rgba(0,0,0,0.5)',
-      marginTop: 2, pointerEvents: 'none',
+      background: ghost ? 'rgba(240,240,255,0.92)' : '#fff',
+      color: ghost ? '#3a3a5a' : '#1a1a1a',
+      fontStyle: ghost ? 'italic' : undefined,
+      fontSize: 10, fontWeight: 600,
+      padding: '4px 8px', borderRadius: 8,
+      whiteSpace: 'normal', wordBreak: 'break-word',
+      maxWidth: 220, minWidth: 40,
+      textAlign: 'center', lineHeight: 1.3,
+      boxShadow: '0 2px 8px rgba(0,0,0,0.5)',
+      marginTop: 2, marginBottom: 2,
+      pointerEvents: 'none',
     }}>
       {message}
     </div>
+  );
+}
+
+// ─── Angel (ghost) sprite ───────────────────────────────────────────
+// Shown in place of the character when they're dead. They can still move
+// and chat, but they can't be killed or kill anyone.
+
+function AngelSprite({ scale = 3 }: { scale?: number }) {
+  return (
+    <img
+      src="/sprites/S_Holy04.png"
+      alt="ghost"
+      draggable={false}
+      className="select-none"
+      style={{
+        width: 16 * scale,
+        height: 16 * scale,
+        imageRendering: 'pixelated',
+        animation: 'ghostFloat 1.6s ease-in-out infinite',
+        filter: 'drop-shadow(0 0 6px rgba(255,240,170,0.9))',
+      }}
+    />
+  );
+}
+
+function EquippedBadge({ itemId, scale }: { itemId: string; scale: number }) {
+  const item = items.find((i) => i.id === itemId);
+  if (!item) return null;
+  const size = 12 * Math.max(1, scale / 2);
+  return (
+    <img
+      src={item.icon}
+      alt={item.name}
+      draggable={false}
+      title={item.name}
+      style={{
+        position: 'absolute',
+        right: -size * 0.4,
+        bottom: size * 0.9,
+        width: size,
+        height: size,
+        imageRendering: 'pixelated',
+        filter: 'drop-shadow(0 1px 2px rgba(0,0,0,0.8))',
+        pointerEvents: 'none',
+        zIndex: 3,
+      }}
+    />
+  );
+}
+
+function RespawnCountdown({ respawnAt }: { respawnAt: number }) {
+  const [label, setLabel] = useState('');
+  useEffect(() => {
+    function tick() {
+      const remaining = Math.max(0, respawnAt - Date.now());
+      const secs = Math.ceil(remaining / 1000);
+      setLabel(`${secs}s`);
+    }
+    tick();
+    const id = setInterval(tick, 250);
+    return () => clearInterval(id);
+  }, [respawnAt]);
+  return (
+    <span className="text-[9px] font-mono text-amber-200/80" style={{ textShadow: '0 1px 3px rgba(0,0,0,0.9)' }}>
+      {label}
+    </span>
   );
 }
 
@@ -91,10 +166,10 @@ function SpeechBubble({ message }: { message: string }) {
 // AI roaming OR keyboard control, and random chat bubbles.
 
 export function RoamingAgent({
-  charIndex, name, cssFilter, starred, dead,
+  charIndex, name, cssFilter, starred, dead, respawnAt,
   startX, startY, minX, maxX, minY, maxY, moveBounds,
   scale = 3, enterFromX, enterFromY, enterDelay, keys,
-  onAttack, posRef: externalPosRef, chatMessage,
+  onAttack, posRef: externalPosRef, chatMessage, equippedItemId,
   remotePoseRef, directionRefOut,
 }: RoamingAgentProps) {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -119,6 +194,43 @@ export function RoamingAgent({
 
   const [direction, setDirection] = useState<Direction>('down');
   const [animState, setAnimState] = useState<AnimState>('walk');
+
+  // Click-to-talk: cycles through the character's `phrases` array from
+  // characterTraits.ts. Local-only — each browser has its own cursor.
+  // `talkingRef` pauses the AI roam loop so a clicked character stands still
+  // while its speech bubble is visible.
+  const phraseIdxRef = useRef(0);
+  const bubbleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const talkingRef = useRef(false);
+  const [localBubble, setLocalBubble] = useState<string | null>(null);
+  const handleSpriteClick = useCallback((e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (dead) return;
+    if (phraseCount(name) === 0) return;
+    const phrase = getPhrase(name, phraseIdxRef.current);
+    if (!phrase) return;
+    phraseIdxRef.current += 1;
+    if (bubbleTimerRef.current) clearTimeout(bubbleTimerRef.current);
+    setLocalBubble(phrase);
+    sfx.play(SFX.chat, 0.35);
+    talkingRef.current = true;
+    // Duration scales with text length so long lines stay on screen long
+    // enough to read; base 3s + ~50ms/char, clamped to [4s, 10s].
+    const duration = Math.max(4000, Math.min(10000, 3000 + phrase.length * 50));
+    bubbleTimerRef.current = setTimeout(() => {
+      setLocalBubble(null);
+      talkingRef.current = false;
+    }, duration);
+  }, [dead, name]);
+  useEffect(() => () => {
+    if (bubbleTimerRef.current) clearTimeout(bubbleTimerRef.current);
+    talkingRef.current = false;
+  }, []);
+  const bubbleText = localBubble ?? chatMessage ?? null;
+  // Lifted above wall zIndex (10000) while a bubble is showing so the text
+  // and name label aren't clipped by the room-boundary walls.
+  const hasBubbleRef = useRef(false);
+  useEffect(() => { hasBubbleRef.current = !!bubbleText; }, [bubbleText]);
 
   // Track last-applied values so the rAF loop can dedupe setState calls when
   // nothing changed (remote mode would otherwise re-render every frame).
@@ -201,21 +313,29 @@ export function RoamingAgent({
       const remote = remotePoseRef?.current?.[name];
 
       if (remote) {
-        // Remote mode — another browser's Convex upsert is authoritative. Lerp
-        // toward the reported position; snap when close so the tail of the
-        // interpolation doesn't drag visibly after the sender stops.
-        const dx = remote.x - pos.x;
-        const dy = remote.y - pos.y;
+        // Remote mode — another browser's Convex upsert is authoritative.
+        // Extrapolate forward from the last received pose using the estimated
+        // velocity (clamped) to hide the 80ms tick + network latency, then
+        // lerp toward that target. Faster lerp factor catches up quickly when
+        // the sender changes direction.
+        const ageMs = Math.min(180, Math.max(0, performance.now() - remote.recvAt));
+        const MAX_V = 0.4; // px/ms — sanity clamp; keyboard speed is ~0.12 px/ms
+        const vx = Math.max(-MAX_V, Math.min(MAX_V, remote.vx));
+        const vy = Math.max(-MAX_V, Math.min(MAX_V, remote.vy));
+        const targetX = remote.x + vx * ageMs;
+        const targetY = remote.y + vy * ageMs;
+        const dx = targetX - pos.x;
+        const dy = targetY - pos.y;
         const dist = Math.hypot(dx, dy);
         if (dist < 0.5) {
-          pos.x = remote.x;
-          pos.y = remote.y;
+          pos.x = targetX;
+          pos.y = targetY;
         } else {
-          pos.x += dx * 0.35;
-          pos.y += dy * 0.35;
+          pos.x += dx * 0.55;
+          pos.y += dy * 0.55;
         }
         setDirectionDedup(remote.direction);
-        setAnimStateDedup(dist > 0.4 ? 'walk' : 'idle');
+        setAnimStateDedup(dist > 0.4 || Math.hypot(vx, vy) > 0.01 ? 'walk' : 'idle');
       } else if (isControlledRef.current && keysRef.current && moveBoundsRef.current) {
         // Keyboard mode — walkable region is rooms + doorways minus wall blockers.
         const result = applyKeyboard(pos, keysDown.current, keysRef.current, moveBoundsRef.current);
@@ -225,6 +345,10 @@ export function RoamingAgent({
         } else {
           setAnimStateDedup('idle');
         }
+      } else if (talkingRef.current) {
+        // Paused while the character is mid-speech-bubble — hold still so the
+        // reader can actually follow the text without the sprite wandering off.
+        setAnimStateDedup('idle');
       } else {
         // AI roaming mode
         const arrived = stepToward(pos, targetRef.current);
@@ -235,7 +359,12 @@ export function RoamingAgent({
       if (containerRef.current) {
         containerRef.current.style.left = `${pos.x}px`;
         containerRef.current.style.top = `${pos.y}px`;
-        containerRef.current.style.zIndex = `${Math.floor(pos.y)}`;
+        // While a speech bubble is visible, punch the whole agent above the
+        // wall layer (10000) so the bubble + name aren't clipped. Otherwise
+        // stick to feet-Y-based depth so furniture still sorts correctly.
+        containerRef.current.style.zIndex = hasBubbleRef.current
+          ? `${11000 + Math.floor(pos.y)}`
+          : `${Math.floor(pos.y)}`;
       }
 
       frameIdRef.current = requestAnimationFrame(loop);
@@ -256,15 +385,11 @@ export function RoamingAgent({
       className="absolute"
       style={{
         left: enterFromX, top: enterFromY, zIndex: Math.floor(enterFromY),
-        transition: dead ? 'opacity 0.3s, transform 0.5s' : undefined,
-        opacity: dead ? 0 : 1,
-        transform: dead ? 'rotate(90deg) scale(0.5)' : undefined,
-        pointerEvents: dead ? 'none' : undefined,
       }}
     >
-      <div className="relative">
+      <div className="relative flex flex-col items-center">
         {/* Star badge */}
-        {starred && (
+        {starred && !dead && (
           <div style={{
             position: 'absolute', top: -14, left: '50%', transform: 'translateX(-50%)',
             fontSize: 14, zIndex: 9999,
@@ -275,16 +400,32 @@ export function RoamingAgent({
           </div>
         )}
 
-        {chatMessage && <SpeechBubble message={chatMessage} />}
-        <PixelAgent
-          charIndex={charIndex}
-          direction={direction}
-          state={dead ? 'idle' : animState}
-          scale={scale}
-          cssFilter={dead ? 'grayscale(1) brightness(0.5)' : cssFilter}
-          name={name}
-        />
+        {bubbleText && <SpeechBubble message={bubbleText} ghost={dead} />}
 
+        {dead ? (
+          <div className="flex flex-col items-center gap-0.5">
+            <AngelSprite scale={scale} />
+            <span
+              className="text-[10px] font-semibold whitespace-nowrap leading-none"
+              style={{ color: 'rgba(255,240,200,0.85)', textShadow: '0 1px 4px rgba(0,0,0,0.9)' }}
+            >
+              {name}
+            </span>
+            {respawnAt != null && <RespawnCountdown respawnAt={respawnAt} />}
+          </div>
+        ) : (
+          <div className="relative" onClick={handleSpriteClick} style={{ cursor: 'pointer' }}>
+            <PixelAgent
+              charIndex={charIndex}
+              direction={direction}
+              state={animState}
+              scale={scale}
+              cssFilter={cssFilter}
+              name={name}
+            />
+            {equippedItemId && <EquippedBadge itemId={equippedItemId} scale={scale} />}
+          </div>
+        )}
       </div>
     </div>
   );

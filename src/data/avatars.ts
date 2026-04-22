@@ -9,6 +9,10 @@ import type { Avatar } from '../types';
  * Login credentials live in .env.local (VITE_AVATAR_CREDS) and are loaded
  * by src/data/credentials.ts — not committed to source.
  */
+/** Every avatar *spawns* in the conference (green zone) on first load — that
+ *  behavior is wired up in OfficeScene. `homeRoomId` here is only the AI's
+ *  long-term roaming room, so AI bots wander out of the safe zone after their
+ *  initial entry, giving a controlled player something to hunt outside. */
 export const avatars: Avatar[] = [
   { name: 'Osama',    charIndex: 0, homeRoomId: 'conference' },
   { name: 'Osama Jr', charIndex: 0, cssFilter: 'hue-rotate(340deg) saturate(1.15)', homeRoomId: 'office_a' },

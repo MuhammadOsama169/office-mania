@@ -52,9 +52,11 @@ const BOT_Y1 = WORLD_H - WALL_TH; // 1186
 export const CORRIDOR: Rect = { minX: WALL_TH, maxX: WORLD_W - WALL_TH, minY: CORRIDOR_Y0, maxY: CORRIDOR_Y1 };
 
 export const ROOMS: Room[] = [
-  { id: 'conference', name: 'Conference',
+  { id: 'conference', name: 'Conference · Green Zone',
+    // sepia → hue-rotate(60deg) forces any grayscale floor into a green palette,
+    // which pure hue-rotate can't do since grayscale has no hue to rotate.
     interior: { minX: WALL_TH,  maxX: 700,  minY: TOP_Y0, maxY: TOP_Y1 },
-    tint: 'hue-rotate(190deg) saturate(0.55) brightness(1.12)' },
+    tint: 'sepia(0.85) saturate(2.2) hue-rotate(60deg) brightness(1.05)' },
   { id: 'office_a',   name: 'Office A',
     interior: { minX: 714,      maxX: 1200, minY: TOP_Y0, maxY: TOP_Y1 },
     tint: 'hue-rotate(195deg) saturate(0.5) brightness(1.10)' },
@@ -76,6 +78,18 @@ export function getRoom(id: RoomId): Room {
   const r = ROOMS.find((x) => x.id === id);
   if (!r) throw new Error(`unknown room ${id}`);
   return r;
+}
+
+/** Rooms where combat is disabled. Attackers cannot damage anyone inside, and
+ *  characters inside cannot be damaged regardless of where the hit came from. */
+export const GREEN_ZONE_ROOMS: RoomId[] = ['conference'];
+
+export function isInGreenZone(x: number, y: number): boolean {
+  for (const id of GREEN_ZONE_ROOMS) {
+    const r = getRoom(id).interior;
+    if (x >= r.minX && x <= r.maxX && y >= r.minY && y <= r.maxY) return true;
+  }
+  return false;
 }
 
 /* ── Doorways (walkable gaps bridging a room to the corridor) ───── */
@@ -204,11 +218,7 @@ export function buildFurniture(pcFrame: number): {
         x: x - SZ.woodChair.w / 2, y: cy + SZ.deskFront.h / 2 + 4,
         w: SZ.woodChair.w, h: SZ.woodChair.h });
     }
-    // Whiteboards on the back wall
-    for (let i = 0; i < 2; i++) {
-      wallDecor.push({ key: `conf-wb-${i}`, sprite: SPRITE.whiteboard,
-        x: r.minX + 60 + i * 200, y: r.minY + 8, w: SZ.wb.w, h: SZ.wb.h });
-    }
+    // (Puzzle monitors replace the whiteboards here — see PUZZLE_STATIONS below.)
     // Corner plants
     furniture.push({ key: 'conf-plant-r', sprite: SPRITE.plant,
       x: r.maxX - SZ.plant.w - 12, y: r.maxY - SZ.plant.h - 12, w: SZ.plant.w, h: SZ.plant.h });
@@ -236,10 +246,12 @@ export function buildFurniture(pcFrame: number): {
       : ws.furniture;
     furniture.push(...items);
     anchors.push(ws.anchor);
-    // Wall whiteboard behind the desk (skipped for Office C & D)
+    // Wall whiteboard — shifted off-center so it doesn't overlap the
+    // desk-mounted PC (both used to sit centered on the back wall).
     if (!stripMonitorAndBoard) {
       wallDecor.push({ key: `${id}-wb`, sprite: SPRITE.whiteboard,
-        x: cx - SZ.wb.w / 2, y: r.minY + 8, w: SZ.wb.w, h: SZ.wb.h });
+        x: Math.min(r.maxX - SZ.wb.w - 20, cx + 90),
+        y: r.minY + 8, w: SZ.wb.w, h: SZ.wb.h });
     }
     // Corner plant
     furniture.push({ key: `${id}-plant`, sprite: SPRITE.plant,
@@ -291,3 +303,23 @@ export const WALKABLE_ROOMS: Rect[] = [
 export const WALKABLE_OPENINGS: Rect[] = DOORWAYS.map(({ minX, maxX, minY, maxY }) => ({
   minX, maxX, minY, maxY,
 }));
+
+export interface PuzzleStation {
+  id: string;
+  x: number;
+  y: number;
+}
+
+// Two clickable monitors on the back wall of the conference (green zone).
+// Stand near one and click it to start a meme-puzzle minigame.
+// `y` is offset far enough from the top wall that the "Start playing" toast
+// above each monitor doesn't collide with the wall or the viewport-pinned
+// help overlay.
+export const PUZZLE_STATIONS: PuzzleStation[] = (() => {
+  const r = getRoom('conference').interior;
+  const y = r.minY + 70;
+  return [
+    { id: 'monitor-a', x: r.minX + 120, y },
+    { id: 'monitor-b', x: r.maxX - 168, y },
+  ];
+})();

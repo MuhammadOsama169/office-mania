@@ -5,9 +5,12 @@ interface Props {
   onSay: (text: string) => void;
   onClear: () => void;
   hasActiveBubble: boolean;
+  /** Forwarded to the chat text input so callers (e.g. mobile chat button)
+   *  can focus it programmatically. */
+  inputRef?: React.RefObject<HTMLInputElement | null>;
 }
 
-export function ChatBar({ onSay, onClear, hasActiveBubble }: Props) {
+export function ChatBar({ onSay, onClear, hasActiveBubble, inputRef }: Props) {
   const [value, setValue] = useState('');
 
   function submit() {
@@ -26,17 +29,19 @@ export function ChatBar({ onSay, onClear, hasActiveBubble }: Props) {
 
   return (
     <div
-      className="fixed bottom-4 left-1/2 -translate-x-1/2 flex items-center gap-2 rounded-2xl px-3 py-2"
+      className="fixed left-1/2 -translate-x-1/2 flex items-center gap-2 rounded-2xl px-3 py-2"
       style={{
+        bottom: 'max(16px, env(safe-area-inset-bottom))',
         background: 'rgba(26,26,26,0.9)',
         backdropFilter: 'blur(8px)',
         border: '1px solid rgba(255,255,255,0.08)',
         boxShadow: '0 20px 60px rgba(0,0,0,0.6)',
         zIndex: 99999,
-        width: 'min(90vw, 520px)',
+        width: 'min(94vw, 520px)',
       }}
     >
       <input
+        ref={inputRef}
         type="text"
         placeholder="Say something…"
         value={value}
