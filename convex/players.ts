@@ -35,17 +35,9 @@ export const upsert = mutation({
       .withIndex("by_name", (q) => q.eq("name", args.name))
       .unique();
 
-    // Takeover rule: a guest (authed !== true) cannot overwrite a row that
-    // an authed session already owns. Authed logins win freely.
-    if (existing) {
-      const differentSession =
-        !!existing.sessionId && existing.sessionId !== args.sessionId;
-      const incumbentIsAuthed = existing.authed === true;
-      const challengerIsGuest = args.authed !== true;
-      if (differentSession && incumbentIsAuthed && challengerIsGuest) {
-        return null;
-      }
-    }
+    // Ownership (sessionId / authed) is tracked in the row so the client can
+    // detect takeovers on its own. Server never rejects here — multiplayer
+    // position sync must always succeed, regardless of who's authed.
 
     const payload = {
       name: args.name,

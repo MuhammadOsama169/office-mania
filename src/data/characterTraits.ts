@@ -84,6 +84,8 @@ export const characterTraits: Record<string, CharacterTraits> = {
   Sawsan: {
     name: 'Sawsan',
     traits: [
+      'Design specialist',
+      'Problem solver',
       'Insert Bahrain related joke here',
     ],
     phrases: [

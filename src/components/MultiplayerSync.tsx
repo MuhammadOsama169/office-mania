@@ -131,6 +131,12 @@ export function MultiplayerSync({
   const lastEquippedJSON = useRef<string>('');
   const lastKillsJSON = useRef<string>('');
   const prevPoseRef = useRef<Record<string, { x: number; y: number; t: number }>>({});
+  // Preemption grace period: reset on every login so the first query tick
+  // after mount (which may still reflect pre-upsert state) doesn't falsely
+  // bounce the user back to the picker. Initialised in an effect to keep the
+  // render path pure.
+  const preemptArmedAtRef = useRef<number>(0);
+  useEffect(() => { preemptArmedAtRef.current = performance.now(); }, [controlledName, sessionId]);
   useEffect(() => {
     if (!players) return;
     const now = performance.now();
@@ -145,8 +151,14 @@ export function MultiplayerSync({
       const rawKills = (p as { kills?: number }).kills;
       if (typeof rawKills === 'number' && rawKills > 0) nextKills[p.name] = rawKills;
       if (p.name === controlledName) {
+        // Only fire preemption for a *real* authed takeover by a different
+        // session, and only after a short grace period so our own first
+        // upsert has time to land before we self-trigger.
         const rowSession = (p as { sessionId?: string }).sessionId;
-        if (rowSession && rowSession !== sessionId) preempted = true;
+        const rowAuthed = (p as { authed?: boolean }).authed === true;
+        const mismatched = !!rowSession && rowSession !== sessionId;
+        const armed = performance.now() - preemptArmedAtRef.current > 1500;
+        if (mismatched && rowAuthed && !authed && armed) preempted = true;
         continue;
       }
       const prev = prevMap[p.name];
@@ -195,7 +207,7 @@ export function MultiplayerSync({
       onKillsChange(nextKills);
     }
     if (preempted && onPreempted) onPreempted();
-  }, [players, controlledName, sessionId, remotePoseRef, onRemoteChatsChange, onRemoteEquippedChange, onKillsChange, onPreempted]);
+  }, [players, controlledName, sessionId, authed, remotePoseRef, onRemoteChatsChange, onRemoteEquippedChange, onKillsChange, onPreempted]);
 
   // Project deaths query into parent state.
   useEffect(() => {
