@@ -89,17 +89,23 @@ export const kill = mutation({
       await ctx.db.insert("deaths", payload);
     }
 
-    // Bump the attacker's kill counter. Optional so older clients that don't
-    // send `attacker` don't blow up here.
+    // Bump the attacker's persistent kill counter in `scores` — survives
+    // disconnect, so the knockouts leaderboard is cumulative across sessions.
     if (args.attacker) {
-      const attackerRow = await ctx.db
-        .query("players")
+      const scoreRow = await ctx.db
+        .query("scores")
         .withIndex("by_name", (q) => q.eq("name", args.attacker!))
         .unique();
-      if (attackerRow) {
-        await ctx.db.patch(attackerRow._id, {
-          kills: (attackerRow.kills ?? 0) + 1,
-          lastSeen: Date.now(),
+      if (scoreRow) {
+        await ctx.db.patch(scoreRow._id, {
+          kills: (scoreRow.kills ?? 0) + 1,
+          updatedAt: Date.now(),
+        });
+      } else {
+        await ctx.db.insert("scores", {
+          name: args.attacker,
+          kills: 1,
+          updatedAt: Date.now(),
         });
       }
     }

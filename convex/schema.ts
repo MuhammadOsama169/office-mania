@@ -15,7 +15,6 @@ export default defineSchema({
     lastSeen: v.number(),
     chatMessage: v.optional(v.string()),
     equippedItemId: v.optional(v.union(v.string(), v.null())),
-    kills: v.optional(v.number()),
     // Ownership fields. `sessionId` is a per-tab UUID minted by the client;
     // `authed` is true only when the player logged in with credentials.
     // Guest clients cannot overwrite rows owned by an authed session.
@@ -28,5 +27,14 @@ export default defineSchema({
     x: v.number(),
     y: v.number(),
     respawnAt: v.number(),
+  }).index("by_name", ["name"]),
+
+  // Persistent per-player stats. Survives disconnects (unlike `players`), so
+  // both the knockouts and meme-best leaderboards are durable + shared.
+  scores: defineTable({
+    name: v.string(),
+    kills: v.optional(v.number()),
+    memeBestMs: v.optional(v.number()),
+    updatedAt: v.number(),
   }).index("by_name", ["name"]),
 });

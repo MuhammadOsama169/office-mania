@@ -14,12 +14,14 @@ interface Props {
   remotePoseRef: React.MutableRefObject<Record<string, RemotePose>>;
   onRemoteChatsChange: (chats: Record<string, string | null>) => void;
   onRemoteEquippedChange: (eq: Record<string, string | null>) => void;
-  onKillsChange: (kills: Record<string, number>) => void;
+  onTopKillsChange: (rows: Array<{ name: string; kills: number }>) => void;
+  onTopMemeTimesChange: (rows: Array<{ name: string; ms: number }>) => void;
   onDeathsChange: (deaths: Map<string, DeathRecord>) => void;
   /** Fired when the server's row for `controlledName` is owned by a different
    *  sessionId — means an authed login preempted this client's guest session. */
   onPreempted?: () => void;
   killActionRef: React.MutableRefObject<((victim: string, x: number, y: number) => void) | null>;
+  recordMemeTimeActionRef: React.MutableRefObject<((name: string, ms: number) => void) | null>;
 }
 
 /**
@@ -35,10 +37,10 @@ interface Props {
  */
 
 /** ms between pose upserts while the player is actively moving. Lower =
- *  smoother remote, higher Convex write volume. 80ms gives ~12 writes/sec. */
-const MOVE_TICK_MS = 80;
+ *  smoother remote, higher Convex write volume. 60ms gives ~16 writes/sec. */
+const MOVE_TICK_MS = 60;
 /** Pixel dedupe threshold — below this, we treat the position as unchanged. */
-const MIN_MOVE_PX = 0.1;
+const MIN_MOVE_PX = 0.05;
 export function MultiplayerSync({
   controlledName,
   sessionId,
@@ -50,16 +52,21 @@ export function MultiplayerSync({
   remotePoseRef,
   onRemoteChatsChange,
   onRemoteEquippedChange,
-  onKillsChange,
+  onTopKillsChange,
+  onTopMemeTimesChange,
   onDeathsChange,
   onPreempted,
   killActionRef,
+  recordMemeTimeActionRef,
 }: Props) {
   const upsert = useMutation(api.players.upsert);
   const disconnect = useMutation(api.players.disconnect);
   const kill = useMutation(api.players.kill);
+  const recordMemeTime = useMutation(api.scores.recordMemeTime);
   const players = useQuery(api.players.list);
   const deaths = useQuery(api.players.listDeaths);
+  const topKills = useQuery(api.scores.listTopKills);
+  const topMemeTimes = useQuery(api.scores.listTopMemeTimes);
 
   const lastSent = useRef<{
     x: number;
@@ -76,6 +83,14 @@ export function MultiplayerSync({
     };
     return () => { killActionRef.current = null; };
   }, [kill, killActionRef, controlledName]);
+
+  // Expose the meme-time recorder the same way the kill action is exposed.
+  useEffect(() => {
+    recordMemeTimeActionRef.current = (name, ms) => {
+      void recordMemeTime({ name, ms });
+    };
+    return () => { recordMemeTimeActionRef.current = null; };
+  }, [recordMemeTime, recordMemeTimeActionRef]);
 
   // Broadcast loop: dedupe against lastSent so a still, silent player writes
   // nothing. When anything changed (pose, facing, chat), send the full payload.
@@ -129,7 +144,8 @@ export function MultiplayerSync({
   // network-round-trip component of the lag.
   const lastChatsJSON = useRef<string>('');
   const lastEquippedJSON = useRef<string>('');
-  const lastKillsJSON = useRef<string>('');
+  const lastTopKillsJSON = useRef<string>('');
+  const lastTopMemeTimesJSON = useRef<string>('');
   const prevPoseRef = useRef<Record<string, { x: number; y: number; t: number }>>({});
   // Preemption grace period: reset on every login so the first query tick
   // after mount (which may still reflect pre-upsert state) doesn't falsely
@@ -143,13 +159,10 @@ export function MultiplayerSync({
     const nextPoses: Record<string, RemotePose> = {};
     const nextChats: Record<string, string | null> = {};
     const nextEquipped: Record<string, string | null> = {};
-    const nextKills: Record<string, number> = {};
     const prevMap = prevPoseRef.current;
     const keptPrev: Record<string, { x: number; y: number; t: number }> = {};
     let preempted = false;
     for (const p of players) {
-      const rawKills = (p as { kills?: number }).kills;
-      if (typeof rawKills === 'number' && rawKills > 0) nextKills[p.name] = rawKills;
       if (p.name === controlledName) {
         // Only fire preemption for a *real* authed takeover by a different
         // session, and only after a short grace period so our own first
@@ -201,13 +214,28 @@ export function MultiplayerSync({
       lastEquippedJSON.current = equippedJSON;
       onRemoteEquippedChange(nextEquipped);
     }
-    const killsJSON = JSON.stringify(nextKills);
-    if (killsJSON !== lastKillsJSON.current) {
-      lastKillsJSON.current = killsJSON;
-      onKillsChange(nextKills);
-    }
     if (preempted && onPreempted) onPreempted();
-  }, [players, controlledName, sessionId, authed, remotePoseRef, onRemoteChatsChange, onRemoteEquippedChange, onKillsChange, onPreempted]);
+  }, [players, controlledName, sessionId, authed, remotePoseRef, onRemoteChatsChange, onRemoteEquippedChange, onPreempted]);
+
+  // Leaderboards — pushed through reactive queries on the `scores` table so
+  // they're shared across all browsers and survive disconnects.
+  useEffect(() => {
+    if (!topKills) return;
+    const json = JSON.stringify(topKills);
+    if (json !== lastTopKillsJSON.current) {
+      lastTopKillsJSON.current = json;
+      onTopKillsChange(topKills);
+    }
+  }, [topKills, onTopKillsChange]);
+
+  useEffect(() => {
+    if (!topMemeTimes) return;
+    const json = JSON.stringify(topMemeTimes);
+    if (json !== lastTopMemeTimesJSON.current) {
+      lastTopMemeTimesJSON.current = json;
+      onTopMemeTimesChange(topMemeTimes);
+    }
+  }, [topMemeTimes, onTopMemeTimesChange]);
 
   // Project deaths query into parent state.
   useEffect(() => {

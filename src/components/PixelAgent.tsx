@@ -318,7 +318,7 @@ export function RoamingAgent({
         // velocity (clamped) to hide the 80ms tick + network latency, then
         // lerp toward that target. Faster lerp factor catches up quickly when
         // the sender changes direction.
-        const ageMs = Math.min(180, Math.max(0, performance.now() - remote.recvAt));
+        const ageMs = Math.min(240, Math.max(0, performance.now() - remote.recvAt));
         const MAX_V = 0.4; // px/ms — sanity clamp; keyboard speed is ~0.12 px/ms
         const vx = Math.max(-MAX_V, Math.min(MAX_V, remote.vx));
         const vy = Math.max(-MAX_V, Math.min(MAX_V, remote.vy));
@@ -331,8 +331,8 @@ export function RoamingAgent({
           pos.x = targetX;
           pos.y = targetY;
         } else {
-          pos.x += dx * 0.55;
-          pos.y += dy * 0.55;
+          pos.x += dx * 0.72;
+          pos.y += dy * 0.72;
         }
         setDirectionDedup(remote.direction);
         setAnimStateDedup(dist > 0.4 || Math.hypot(vx, vy) > 0.01 ? 'walk' : 'idle');

@@ -11,7 +11,7 @@ import { useIsTouchDevice } from '../hooks/useIsTouchDevice';
 import { avatars } from '../data/avatars';
 import { pickRandomItem } from '../data/items';
 import { pickRandomMeme, scramble, swapPieces } from '../data/memes';
-import { getTopTimes, recordTime, formatTime, type PuzzleScore } from '../data/puzzleScores';
+import { formatTime } from '../lib/formatTime';
 import { isNearby, findNearest } from '../lib/proximity';
 import { sfx, SFX } from '../lib/audio';
 import {
@@ -145,9 +145,9 @@ export function OfficeScene({ starredNames, controlledName, sessionId, authed, o
     awardShown: boolean;
   }
   const [puzzle, setPuzzle] = useState<PuzzleState | null>(null);
-  const [topTimes, setTopTimes] = useState<PuzzleScore[]>([]);
-  const [kills, setKills] = useState<Record<string, number>>({});
-  useEffect(() => { setTopTimes(getTopTimes()); }, []);
+  const [topMemeTimes, setTopMemeTimes] = useState<Array<{ name: string; ms: number }>>([]);
+  const [topKills, setTopKills] = useState<Array<{ name: string; kills: number }>>([]);
+  const recordMemeTimeActionRef = useRef<((name: string, ms: number) => void) | null>(null);
 
   // Ding when a remote player starts saying something new (including when
   // their bubble text changes). First mount seeds the prev map silently so
@@ -290,7 +290,11 @@ export function OfficeScene({ starredNames, controlledName, sessionId, authed, o
   // Solve: roll the loot (preserves items.ts 30% empty) and reveal the reward
   // overlay. The modal stays open until the user hits Claim.
   const handlePuzzleSolve = useCallback((elapsedSeconds: number) => {
-    setTopTimes(recordTime(elapsedSeconds, controlledName || '—'));
+    // Only record to the shared leaderboard when a real character is driving
+    // (skip watch mode); action ref is populated by MultiplayerSync.
+    if (controlledName && recordMemeTimeActionRef.current) {
+      recordMemeTimeActionRef.current(controlledName, Math.round(elapsedSeconds * 1000));
+    }
     setPuzzle((p) => {
       if (!p || p.awardShown) return p;
       return { ...p, awardedItem: pickRandomItem(), awardShown: true };
@@ -761,7 +765,7 @@ export function OfficeScene({ starredNames, controlledName, sessionId, authed, o
           zIndex: 99999,
         }}
       >
-        {topTimes.length > 0 && (
+        {topMemeTimes.length > 0 && (
           <div
             style={{
               background: 'rgba(0,0,0,0.55)',
@@ -776,59 +780,56 @@ export function OfficeScene({ starredNames, controlledName, sessionId, authed, o
             <div className="text-[10px] font-bold tracking-wider text-amber-200/85 mb-1">
               🏆 MEME BEST
             </div>
-            {topTimes.map((t, i) => (
+            {topMemeTimes.slice(0, 5).map((t, i) => (
               <div
-                key={i}
+                key={`${t.name}-${i}`}
                 className="flex items-center gap-2 text-[10px] tabular-nums"
-                style={{ color: i === 0 ? 'rgba(255,231,146,0.95)' : 'rgba(255,255,255,0.55)' }}
+                style={{
+                  color: t.name === controlledName
+                    ? 'rgba(255,231,146,0.95)'
+                    : (i === 0 ? 'rgba(255,231,146,0.85)' : 'rgba(255,255,255,0.55)'),
+                }}
               >
                 <span className="w-4">#{i + 1}</span>
                 <span className="flex-1 truncate">{t.name}</span>
-                <span>{formatTime(t.seconds)}</span>
+                <span>{formatTime(t.ms / 1000)}</span>
               </div>
             ))}
           </div>
         )}
 
-        {(() => {
-          const entries = Object.entries(kills)
-            .filter(([, n]) => n > 0)
-            .sort((a, b) => b[1] - a[1])
-            .slice(0, 5);
-          if (entries.length === 0) return null;
-          return (
-            <div
-              style={{
-                background: 'rgba(0,0,0,0.55)',
-                backdropFilter: 'blur(6px)',
-                border: '1px solid rgba(255,120,120,0.22)',
-                borderRadius: 8,
-                padding: '6px 10px',
-                fontFamily: 'monospace',
-                minWidth: 170,
-              }}
-            >
-              <div className="text-[10px] font-bold tracking-wider text-red-300/85 mb-1">
-                🗡 KNOCKOUTS
-              </div>
-              {entries.map(([name, n], i) => (
-                <div
-                  key={name}
-                  className="flex items-center gap-2 text-[10px] tabular-nums"
-                  style={{
-                    color: name === controlledName
-                      ? 'rgba(255,231,146,0.95)'
-                      : (i === 0 ? 'rgba(255,200,200,0.95)' : 'rgba(255,255,255,0.55)'),
-                  }}
-                >
-                  <span className="w-4">#{i + 1}</span>
-                  <span className="flex-1 truncate">{name}</span>
-                  <span>{n}</span>
-                </div>
-              ))}
+        {topKills.length > 0 && (
+          <div
+            style={{
+              background: 'rgba(0,0,0,0.55)',
+              backdropFilter: 'blur(6px)',
+              border: '1px solid rgba(255,120,120,0.22)',
+              borderRadius: 8,
+              padding: '6px 10px',
+              fontFamily: 'monospace',
+              minWidth: 170,
+            }}
+          >
+            <div className="text-[10px] font-bold tracking-wider text-red-300/85 mb-1">
+              🗡 KNOCKOUTS
             </div>
-          );
-        })()}
+            {topKills.slice(0, 5).map((row, i) => (
+              <div
+                key={`${row.name}-${i}`}
+                className="flex items-center gap-2 text-[10px] tabular-nums"
+                style={{
+                  color: row.name === controlledName
+                    ? 'rgba(255,231,146,0.95)'
+                    : (i === 0 ? 'rgba(255,200,200,0.95)' : 'rgba(255,255,255,0.55)'),
+                }}
+              >
+                <span className="w-4">#{i + 1}</span>
+                <span className="flex-1 truncate">{row.name}</span>
+                <span>{row.kills}</span>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
 
       {MULTIPLAYER_ENABLED && (
@@ -843,10 +844,12 @@ export function OfficeScene({ starredNames, controlledName, sessionId, authed, o
           remotePoseRef={remotePoseRef}
           onRemoteChatsChange={setRemoteChats}
           onRemoteEquippedChange={setRemoteEquipped}
-          onKillsChange={setKills}
+          onTopKillsChange={setTopKills}
+          onTopMemeTimesChange={setTopMemeTimes}
           onDeathsChange={setDeadAgents}
           onPreempted={onPreempted}
           killActionRef={killActionRef}
+          recordMemeTimeActionRef={recordMemeTimeActionRef}
         />
       )}
 
