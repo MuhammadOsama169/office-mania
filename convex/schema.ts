@@ -20,6 +20,9 @@ export default defineSchema({
     // Guest clients cannot overwrite rows owned by an authed session.
     sessionId: v.optional(v.string()),
     authed: v.optional(v.boolean()),
+    // Kept as optional for backward compat with legacy rows — the leaderboard
+    // now lives on the `scores` table. Do not read/write in new code.
+    kills: v.optional(v.number()),
   }).index("by_name", ["name"]),
 
   deaths: defineTable({
