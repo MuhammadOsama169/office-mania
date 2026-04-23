@@ -73,7 +73,4 @@ CCBot, PerplexityBot, Google-Extended, etc.) plus a catch-all `User-agent: *
 Disallow: /`. Well-behaved bots honour it; malicious ones won't, so it's a
 hint rather than a fence.
 
-## License
 
-TBD — pick a license and drop a `LICENSE` file at the repo root before
-making the GitHub repo public. MIT is a reasonable default for a hobby game.
