@@ -31,7 +31,7 @@ export const characterTraits: Record<string, CharacterTraits> = {
     phrases: [
       'Hmmm?',
       "Huh... what happened? You laggin'?",
-      '(raises eyebrow) You gonna solve this or just stare?',
+      '你要干嘛',
     ],
   },
   Wael: {
@@ -78,7 +78,7 @@ export const characterTraits: Record<string, CharacterTraits> = {
     phrases: [
       "Don't blame the game, blame the player.",
       "I've got Claude running in the background, lemme drive back home now.",
-      "So... you want to know what I'm doing this weekend? Probably winning.",
+      "So... you want to know what I'm doing this weekend?",
     ],
   },
   Sawsan: {
