@@ -56,7 +56,7 @@ export const characterTraits: Record<string, CharacterTraits> = {
     phrases: [
       "Look, we don't have problems here... only challenges.",
       'Aha! Look at that solve! Absolute cinema.',
-      'This looks like a lost level from Expedition 33. Anyway let me pull up.....',
+      'This looks like a lost level from Expedition 33. Anyway let me pull up...',
     ],
   },
   Majed: {
